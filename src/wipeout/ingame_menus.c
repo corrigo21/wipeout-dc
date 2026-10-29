@@ -318,7 +318,7 @@ static void page_race_results_draw(menu_t *menu, int data) {
 	ui_pos_t anchor = UI_POS_MIDDLE | UI_POS_CENTER;
 
 	ui_draw_text("POS", ui_scaled_pos(anchor, pos), UI_SIZE_8, UI_COLOR_ACCENT);
-	ui_draw_text("PLAYER", ui_scaled_pos(anchor, vec2i(pos.x + 48, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
+	ui_draw_text("PLAYER", ui_scaled_pos(anchor, vec2i(pos.x + 44, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
 	ui_draw_text("TIME", ui_scaled_pos(anchor, vec2i(pos.x + 134, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
 	ui_draw_text("BEST LAP", ui_scaled_pos(anchor, vec2i(pos.x + 208, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
 
@@ -344,9 +344,9 @@ static void page_race_results_draw(menu_t *menu, int data) {
 	for (int i = 0; i < g.num_players; i++) {
 		player_result_t *r = &g.player_results[order[i]];
 		ui_draw_number(r->position, ui_scaled_pos(anchor, pos), UI_SIZE_8, UI_COLOR_DEFAULT);
-		ui_draw_text(player_names[order[i]], ui_scaled_pos(anchor, vec2i(pos.x + 48, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
-		ui_draw_time(r->race_time, ui_scaled_pos(anchor, vec2i(pos.x + 134, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
-		ui_draw_time(r->best_lap, ui_scaled_pos(anchor, vec2i(pos.x + 208, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_text(player_names[order[i]], ui_scaled_pos(anchor, vec2i(pos.x + 44, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_time(r->race_time, ui_scaled_pos(anchor, vec2i(pos.x + 143, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_time(r->best_lap, ui_scaled_pos(anchor, vec2i(pos.x + 216, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
 		pos.y += 12;
 	}
 }

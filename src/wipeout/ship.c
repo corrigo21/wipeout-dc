@@ -159,6 +159,11 @@ void ships_draw(void) {
 	uint8_t draw_this = 0;
 	int vis_test_dist = (g.num_players > 2) ? SHIP_VISIBLE_SECTIONS_3_4_PLAYERS : SHIP_VISIBLE_SECTIONS;
 
+	// Split screen: a ship behind the camera cannot be seen, skip it
+	camera_t *view_camera = camera_of_player(g.ships[g.render_pilot].player_index);
+	vec3_t view_pos = view_camera->position;
+	vec3_t view_dir = camera_forward(view_camera);
+
 	// Ship models
 	render_set_depth_write(true);
 	render_set_depth_test(true);
@@ -190,7 +195,16 @@ void ships_draw(void) {
 			}
 
 			if (distance < VIS_TEST_DIST) {
-				draw_this |= (1 << i);
+				if (g.num_players > 1) {
+					// (the ship is about 500 units long)
+					vec3_t to_ship = vec3_sub(g.ships[i].position, view_pos);
+					if (vec3_dot(to_ship, view_dir) > -512.0f) {
+						draw_this |= (1 << i);
+					}
+				}
+				else {
+					draw_this |= (1 << i);
+				}
 			}
 		}
 
