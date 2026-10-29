@@ -389,6 +389,20 @@ void race_player_finished(int player) {
 	players_finished |= (1 << player);
 
 	ship_t *ship = &g.ships[g.human_pilot[player]];
+
+	// Remember the result of this player
+	player_result_t *result = &g.player_results[player];
+	result->position = ship->position_rank;
+	result->race_time = 0;
+	result->best_lap = g.lap_times[g.human_pilot[player]][0];
+	for (int i = 0; i < NUM_LAPS; i++) {
+		float lap_time = g.lap_times[g.human_pilot[player]][i];
+		result->race_time += lap_time;
+		if (lap_time < result->best_lap) {
+			result->best_lap = lap_time;
+		}
+	}
+
 	flags_rm(ship->flags, SHIP_RACING);
 	ship->remote_thrust_max = 3160;
 	ship->remote_thrust_mag = 32;
@@ -402,6 +416,12 @@ void race_player_finished(int player) {
 
 void race_end(void) {
 	race_release_control();
+
+	// Several players: one results table for everybody, no highscores
+	if (g.num_players > 1) {
+		active_menu = race_results_menu_init();
+		return;
+	}
 
 	g.race_position = g.ships[g.pilot].position_rank;
 

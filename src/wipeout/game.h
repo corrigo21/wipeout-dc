@@ -215,6 +215,13 @@ typedef struct {
 	uint16_t points;
 } pilot_points_t;
 
+// Result of one human player in a multiplayer race
+typedef struct {
+	int position;
+	float race_time;
+	float best_lap;
+} player_result_t;
+
 typedef struct {
 	float frame_time;
 	float frame_rate;
@@ -242,6 +249,7 @@ typedef struct {
 
 	float lap_times[NUM_PILOTS][NUM_LAPS];
 	pilot_points_t race_ranks[NUM_PILOTS];
+	player_result_t player_results[MAX_HUMAN_PLAYERS];
 	pilot_points_t championship_ranks[NUM_PILOTS];
 
 	// Player 0 uses camera and droid. Other human players use camera_p and

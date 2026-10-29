@@ -302,6 +302,73 @@ menu_t *race_stats_menu_init(void) {
 
 
 // -----------------------------------------------------------------------------
+// Race results for several players
+
+static void button_race_results_continue(menu_t *menu, int data) {
+	menu_confirm(menu, "", "RESTART RACE", "RESTART", "QUIT", button_restart_or_quit);
+}
+
+static void page_race_results_draw(menu_t *menu, int data) {
+	static char *player_names[MAX_HUMAN_PLAYERS] = {"PLAYER 1", "PLAYER 2", "PLAYER 3", "PLAYER 4"};
+
+	menu_page_t *page = &menu->pages[menu->index];
+	vec2i_t pos = page->title_pos;
+	pos.x -= 140;
+	pos.y += 32;
+	ui_pos_t anchor = UI_POS_MIDDLE | UI_POS_CENTER;
+
+	ui_draw_text("POS", ui_scaled_pos(anchor, pos), UI_SIZE_8, UI_COLOR_ACCENT);
+	ui_draw_text("PLAYER", ui_scaled_pos(anchor, vec2i(pos.x + 48, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
+	ui_draw_text("TIME", ui_scaled_pos(anchor, vec2i(pos.x + 134, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
+	ui_draw_text("BEST LAP", ui_scaled_pos(anchor, vec2i(pos.x + 208, pos.y)), UI_SIZE_8, UI_COLOR_ACCENT);
+
+	pos.y += 24;
+
+	// Players ordered by their position when they crossed the line
+	int order[MAX_HUMAN_PLAYERS];
+	for (int i = 0; i < g.num_players; i++) {
+		order[i] = i;
+	}
+	for (int i = 0; i < g.num_players; i++) {
+		for (int j = i + 1; j < g.num_players; j++) {
+			player_result_t *a = &g.player_results[order[i]];
+			player_result_t *b = &g.player_results[order[j]];
+			if (b->position < a->position || (b->position == a->position && b->race_time < a->race_time)) {
+				int t = order[i];
+				order[i] = order[j];
+				order[j] = t;
+			}
+		}
+	}
+
+	for (int i = 0; i < g.num_players; i++) {
+		player_result_t *r = &g.player_results[order[i]];
+		ui_draw_number(r->position, ui_scaled_pos(anchor, pos), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_text(player_names[order[i]], ui_scaled_pos(anchor, vec2i(pos.x + 48, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_time(r->race_time, ui_scaled_pos(anchor, vec2i(pos.x + 134, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_time(r->best_lap, ui_scaled_pos(anchor, vec2i(pos.x + 208, pos.y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		pos.y += 12;
+	}
+}
+
+menu_t *race_results_menu_init(void) {
+	sfx_play(SFX_MENU_SELECT);
+	menu_reset(ingame_menu);
+
+	menu_page_t *page = menu_push(ingame_menu, "RACE RESULTS", page_race_results_draw);
+	flags_add(page->layout_flags, MENU_FIXED);
+	page->title_anchor = UI_POS_MIDDLE | UI_POS_CENTER;
+	if (platform_screen_size().y == 360) {
+		page->title_pos = vec2i(0, -75);
+	} else {
+		page->title_pos = vec2i(0, -100);
+	}
+	menu_page_add_button(page, 1, "", button_race_results_continue);
+	return ingame_menu;
+}
+
+
+// -----------------------------------------------------------------------------
 // Race Table
 
 static void button_race_points_continue(menu_t *menu, int data) {
