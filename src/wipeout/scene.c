@@ -163,7 +163,8 @@ void scene_draw_objects(camera_t *camera) {
 		float dist_sq = vec_fipr(diff);
 		if (
 			cam_dot < object->radius &&
-			dist_sq < drawdist
+			dist_sq < drawdist &&
+			(g.num_players < 2 || render_sphere_frustum(object->origin, object->radius * 1.75f))
 		) {
 			object_draw(object, object->mat);
 		}

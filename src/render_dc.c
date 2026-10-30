@@ -52,6 +52,11 @@ static float proj_x = 1.0f, proj_f = 1.0f;
 #define SPLIT_FOV_SCALE 0.9f
 static vec2i_t full_screen_size;
 
+// View frustum (planes in world space), see render_sphere_frustum
+static float frustum_planes[6][4];
+static int frustum_dirty = 1;
+static int render_clip_free = 0;
+
 #define NEAR_PLANE 16.0f
 #define FAR_PLANE (RENDER_FADEOUT_FAR)
 
@@ -455,9 +460,73 @@ void render_set_viewport(int x, int y, int w, int h) {
 		hp[0] = (hp[0] & ~PVR_TA_CMD_USERCLIP_MASK) | vp_clip_bits;
 	}
 
+	frustum_dirty = 1;
+
 	// Force the next polygon to send a new header
 	render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
 	render_state.last_index = 256;
+}
+
+static void frustum_update(void) {
+	// M = vp_mat * view_mat, world space -> clip space (column major: the
+	// element at row r, column c is m[c * 4 + r])
+	float M[16];
+	for (int c = 0; c < 4; c++) {
+		for (int r = 0; r < 4; r++) {
+			float s = 0.0f;
+			for (int k = 0; k < 4; k++) {
+				s += vp_mat.m[k * 4 + r] * view_mat.m[c * 4 + k];
+			}
+			M[c * 4 + r] = s;
+		}
+	}
+
+	// A point is inside when -w <= x, y, z <= w. Each plane is
+	// row3 +/- rowK, normalized so that a * x + b * y + c * z + d is the
+	// distance of the point to the plane (positive inside).
+	static const int row_of_plane[6] = {0, 0, 1, 1, 2, 2};
+	static const float sign_of_plane[6] = {1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f};
+	for (int i = 0; i < 6; i++) {
+		int k = row_of_plane[i];
+		float sg = sign_of_plane[i];
+		float a = M[0 * 4 + 3] + sg * M[0 * 4 + k];
+		float b = M[1 * 4 + 3] + sg * M[1 * 4 + k];
+		float c = M[2 * 4 + 3] + sg * M[2 * 4 + k];
+		float d = M[3 * 4 + 3] + sg * M[3 * 4 + k];
+		float len = sqrtf(a * a + b * b + c * c);
+		float inv = (len > 0.0f) ? (1.0f / len) : 0.0f;
+		frustum_planes[i][0] = a * inv;
+		frustum_planes[i][1] = b * inv;
+		frustum_planes[i][2] = c * inv;
+		frustum_planes[i][3] = d * inv;
+	}
+	frustum_dirty = 0;
+}
+
+int render_sphere_frustum(vec3_t center, float radius) {
+	if (frustum_dirty) {
+		frustum_update();
+	}
+
+	int result = 2;
+	for (int i = 0; i < 6; i++) {
+		float d =
+			frustum_planes[i][0] * center.x +
+			frustum_planes[i][1] * center.y +
+			frustum_planes[i][2] * center.z +
+			frustum_planes[i][3];
+		if (d < -radius) {
+			return 0;
+		}
+		if (d < radius) {
+			result = 1;
+		}
+	}
+	return result;
+}
+
+void render_set_clip_free(int enabled) {
+	render_clip_free = enabled;
 }
 
 void render_reset_viewport(void) {
@@ -504,6 +573,7 @@ void render_set_view(vec3_t pos, vec3_t angles) {
 	mat4_set_roll_pitch_yaw(&view_mat, vec3(angles.x, -angles.y + F_PI, angles.z + F_PI));
 	mat4_translate(&view_mat, vec3_inv(pos));
 	mat4_set_yaw_pitch_roll(&sprite_mat, vec3(-angles.x, angles.y - F_PI, 0));
+	frustum_dirty = 1;
 }
 
 void render_set_view_2d(void) {
@@ -685,44 +755,49 @@ void  __attribute__((noinline)) render_quad(uint16_t texture_index) {
 	mat_trans_single3_nodivw(vs[2].x, vs[2].y, vs[2].z, w2);
 	mat_trans_single3_nodivw(vs[3].x, vs[3].y, vs[3].z, w3);
 
-	cl0 = !(vs[0].z >  w0);
-	cl0 = (cl0 << 1) | !(vs[0].z < -w0);
-	cl0 = (cl0 << 1) | !(vs[0].y >  w0);
-	cl0 = (cl0 << 1) | !(vs[0].y < -w0);
-	cl0 = (cl0 << 1) | !(vs[0].x >  w0);
-	cl0 = (cl0 << 1) | !(vs[0].x < -w0);
+	if (__builtin_expect(render_clip_free, 0)) {
+		// completely inside of the view: all 4 vertices are in front of the camera
+		vismask = 15;
+	} else {
+		cl0 = !(vs[0].z >  w0);
+		cl0 = (cl0 << 1) | !(vs[0].z < -w0);
+		cl0 = (cl0 << 1) | !(vs[0].y >  w0);
+		cl0 = (cl0 << 1) | !(vs[0].y < -w0);
+		cl0 = (cl0 << 1) | !(vs[0].x >  w0);
+		cl0 = (cl0 << 1) | !(vs[0].x < -w0);
 
-	vismask = (cl0 & 0x10) >> 4;
+		vismask = (cl0 & 0x10) >> 4;
 
-	cl1 = !(vs[1].z >  w1);
-	cl1 = (cl1 << 1) | !(vs[1].z < -w1);
-	cl1 = (cl1 << 1) | !(vs[1].y >  w1);
-	cl1 = (cl1 << 1) | !(vs[1].y < -w1);
-	cl1 = (cl1 << 1) | !(vs[1].x >  w1);
-	cl1 = (cl1 << 1) | !(vs[1].x < -w1);
+		cl1 = !(vs[1].z >  w1);
+		cl1 = (cl1 << 1) | !(vs[1].z < -w1);
+		cl1 = (cl1 << 1) | !(vs[1].y >  w1);
+		cl1 = (cl1 << 1) | !(vs[1].y < -w1);
+		cl1 = (cl1 << 1) | !(vs[1].x >  w1);
+		cl1 = (cl1 << 1) | !(vs[1].x < -w1);
 
-	vismask |= (cl1 & 0x10) >> 3;
+		vismask |= (cl1 & 0x10) >> 3;
 
-	cl2 = !(vs[2].z >  w2);
-	cl2 = (cl2 << 1) | !(vs[2].z < -w2);
-	cl2 = (cl2 << 1) | !(vs[2].y >  w2);
-	cl2 = (cl2 << 1) | !(vs[2].y < -w2);
-	cl2 = (cl2 << 1) | !(vs[2].x >  w2);
-	cl2 = (cl2 << 1) | !(vs[2].x < -w2);
+		cl2 = !(vs[2].z >  w2);
+		cl2 = (cl2 << 1) | !(vs[2].z < -w2);
+		cl2 = (cl2 << 1) | !(vs[2].y >  w2);
+		cl2 = (cl2 << 1) | !(vs[2].y < -w2);
+		cl2 = (cl2 << 1) | !(vs[2].x >  w2);
+		cl2 = (cl2 << 1) | !(vs[2].x < -w2);
 
-	vismask |= (cl2 & 0x10) >> 2;
+		vismask |= (cl2 & 0x10) >> 2;
 
-	cl3 = !(vs[3].z >  w3);
-	cl3 = (cl3 << 1) | !(vs[3].z < -w3);
-	cl3 = (cl3 << 1) | !(vs[3].y >  w3);
-	cl3 = (cl3 << 1) | !(vs[3].y < -w3);
-	cl3 = (cl3 << 1) | !(vs[3].x >  w3);
-	cl3 = (cl3 << 1) | !(vs[3].x < -w3);
+		cl3 = !(vs[3].z >  w3);
+		cl3 = (cl3 << 1) | !(vs[3].z < -w3);
+		cl3 = (cl3 << 1) | !(vs[3].y >  w3);
+		cl3 = (cl3 << 1) | !(vs[3].y < -w3);
+		cl3 = (cl3 << 1) | !(vs[3].x >  w3);
+		cl3 = (cl3 << 1) | !(vs[3].x < -w3);
 
-	vismask |= (cl3 & 0x10) >> 1;
+		vismask |= (cl3 & 0x10) >> 1;
 
-	if ((cl0 | cl1 | cl2 | cl3) != 0x3f)
-		return;
+		if ((cl0 | cl1 | cl2 | cl3) != 0x3f)
+			return;
+	}
 
 	int sendverts = 4;
 	int quad_is_pad = vs[0].oargb > 2;

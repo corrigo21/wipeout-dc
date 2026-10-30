@@ -609,7 +609,21 @@ void track_draw(camera_t *camera) {
 		if (cam_dot < s->radius &&
 			dist_sq < drawdist
 		) {
-			track_draw_section(s);
+			if (g.num_players > 1) {
+				// Split screen: skip the sections outside of the viewport and do not
+				// test the polygons of the ones completely inside. The radius is
+				// multiplied to be sure to enclose the whole section.
+				int in_view = render_sphere_frustum(s->center, s->radius * 1.75f);
+				if (in_view == 0) {
+					continue;
+				}
+				render_set_clip_free(in_view == 2);
+				track_draw_section(s);
+				render_set_clip_free(0);
+			}
+			else {
+				track_draw_section(s);
+			}
 		}
 	}
 }

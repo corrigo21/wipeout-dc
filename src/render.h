@@ -76,6 +76,14 @@ void render_set_viewport(int x, int y, int w, int h);
 void render_reset_viewport(void);
 void render_begin_transparent_list(void);
 
+// View frustum culling. Returns 0 if the sphere is completely outside of the
+// view, 1 if it crosses the border of the view, 2 if it is completely inside.
+int render_sphere_frustum(vec3_t center, float radius);
+
+// When set, render_quad() skips its clipping tests (use it only for polygons
+// known to be completely inside of the view frustum).
+void render_set_clip_free(int enabled);
+
 void render_frame_prepare(void);
 void render_frame_end(void);
 
