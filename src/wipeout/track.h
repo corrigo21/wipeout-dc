@@ -80,6 +80,8 @@ typedef struct track_t {
 	texture_list_t textures;
 	track_face_t *faces;
 	pvr_vertex_t *apvr;
+	vec3_t *shared_vertices; // the vertices of the track, shared by the faces
+	uint16_t *face_vidx;     // for each face, the shared vertices of face->verts[0..3]
 	section_t *sections;
 	track_pickup_t *pickups;
 } track_t;
@@ -89,6 +91,7 @@ void track_load(const char *base_path);
 ttf_t *track_load_tile_format(char *ttf_name);
 vec3_t *track_load_vertices(char *file);
 void track_load_faces(char *file, vec3_t *vertices);
+void track_draw_section_shared(section_t *section);
 void track_load_sections(char *file);
 bool track_collect_pickups(track_face_t *face);
 void track_face_set_color(track_face_t *face, uint8_t r, uint8_t g, uint8_t b);

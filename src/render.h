@@ -84,6 +84,13 @@ int render_sphere_frustum(vec3_t center, float radius);
 // known to be completely inside of the view frustum).
 void render_set_clip_free(int enabled);
 
+// Track faces that share their vertices: each vertex is transformed once per
+// view. render_track_init() is called when the track is loaded,
+// render_track_begin() before drawing the track in a view.
+void render_track_init(int vertex_count);
+void render_track_begin(const vec3_t *vertices);
+void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices);
+
 void render_frame_prepare(void);
 void render_frame_end(void);
 

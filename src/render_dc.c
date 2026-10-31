@@ -744,6 +744,62 @@ void render_hud_quad(uint16_t texture_index) {
 }
 
 
+// Sends the (already projected) vertices of a quad to the graphics chip
+static inline __attribute__((always_inline)) void quad_send(uint16_t texture_index, int sendverts, int quad_is_pad) {
+	// anything but boost/item pads
+	if (!quad_is_pad) {
+		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
+			// ^-- both of these need to be checked at top level, not one with one nested
+			render_state.last_index = texture_index;
+
+			last_mode[texture_index] = render_state.cur_mode;
+
+			update_header(texture_index);
+
+			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+		} else if (__builtin_expect(render_state.cull_dirty,0)) {
+			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+
+			render_state.cull_dirty = 0;
+		}
+
+		pvr_prim(vs, sendverts * 32);
+	} else {
+		// boost/item pads use blending to be bright enough/glow
+		render_blend_mode_t prev_blend = render_state.blend_mode;
+		render_state.last_index = texture_index;
+
+		// base quad
+		render_set_blend_mode(RENDER_BLEND_STUPID);
+
+		last_mode[texture_index] = render_state.cur_mode;
+		update_header(texture_index);
+
+		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+
+		pvr_prim(vs, sendverts * 32);
+
+		// blended quad
+		render_set_blend_mode(RENDER_BLEND_SPECIAL);
+
+		last_mode[texture_index] = render_state.cur_mode;
+		update_header(texture_index);
+
+		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+
+		// slight offset up and toward near plane
+		for (int i=0;i<sendverts;i++) {
+			vs[i].y += 0.000005f;
+			vs[i].z += 0.000005f;
+		}
+
+		pvr_prim(vs, sendverts * 32);
+
+		// restore blend mode that was set before any of this
+		render_set_blend_mode(prev_blend);
+	}
+}
+
 void  __attribute__((noinline)) render_quad(uint16_t texture_index) {
 	// ((vs[0].z >= -w0) | ((vs[1].z >= -w1) << 1) | ((vs[2].z >= -w2) << 2) | ((vs[3].z >= -w3) << 3))
 	uint32_t vismask;
@@ -987,59 +1043,122 @@ quad_sendit:
 	perspdiv(&vs[1], w1);
 	perspdiv(&vs[2], w2);
 
-	// anything but boost/item pads
-	if (!quad_is_pad) {
-		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
-			// ^-- both of these need to be checked at top level, not one with one nested
-			render_state.last_index = texture_index;
-
-			last_mode[texture_index] = render_state.cur_mode;
-
-			update_header(texture_index);
-
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
-		} else if (__builtin_expect(render_state.cull_dirty,0)) {
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
-
-			render_state.cull_dirty = 0;
-		}
-
-		pvr_prim(vs, sendverts * 32);
-	} else {
-		// boost/item pads use blending to be bright enough/glow
-		render_blend_mode_t prev_blend = render_state.blend_mode;
-		render_state.last_index = texture_index;
-
-		// base quad
-		render_set_blend_mode(RENDER_BLEND_STUPID);
-
-		last_mode[texture_index] = render_state.cur_mode;
-		update_header(texture_index);
-
-		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
-
-		pvr_prim(vs, sendverts * 32);
-
-		// blended quad
-		render_set_blend_mode(RENDER_BLEND_SPECIAL);
-
-		last_mode[texture_index] = render_state.cur_mode;
-		update_header(texture_index);
-
-		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
-
-		// slight offset up and toward near plane
-		for (int i=0;i<sendverts;i++) {
-			vs[i].y += 0.000005f;
-			vs[i].z += 0.000005f;
-		}
-
-		pvr_prim(vs, sendverts * 32);
-
-		// restore blend mode that was set before any of this
-		render_set_blend_mode(prev_blend);
-	}
+	quad_send(texture_index, sendverts, quad_is_pad);
 }
+
+// -----------------------------------------------------------------------------
+// Track quads with shared vertices
+//
+// The faces of the track share most of their corners (a vertex is used by 3 faces
+// on average). Every vertex is transformed, tested and projected only once per
+// view, and the result is reused by the other faces that need it.
+
+typedef struct {
+	float sx, sy, sz;   // projected position, valid when in front of the near plane
+	uint32_t stamp;     // view for which this entry is valid
+	uint32_t cl;        // inside flags of the 6 clip planes, like in render_quad
+} track_vertex_cache_t;
+
+static track_vertex_cache_t *track_cache = NULL;
+static const vec3_t *track_positions = NULL;
+static uint32_t track_cache_stamp = 0;
+
+void render_track_init(int vertex_count) {
+	track_cache = (track_vertex_cache_t *)mem_bump(sizeof(track_vertex_cache_t) * vertex_count);
+	for (int i = 0; i < vertex_count; i++) {
+		track_cache[i].stamp = 0;
+	}
+	track_cache_stamp = 0;
+}
+
+// To be called once per view (the matrices must not change until the next call)
+void render_track_begin(const vec3_t *vertices) {
+	track_positions = vertices;
+	track_cache_stamp++;
+}
+
+static inline track_vertex_cache_t *track_vertex(int index) {
+	track_vertex_cache_t *t = &track_cache[index];
+	if (t->stamp != track_cache_stamp) {
+		float x = track_positions[index].x;
+		float y = track_positions[index].y;
+		float z = track_positions[index].z;
+		float w;
+		mat_trans_single3_nodivw(x, y, z, w);
+
+		uint32_t cl;
+		if (__builtin_expect(render_clip_free, 0)) {
+			// the vertex is known to be inside of the view
+			cl = 0x3f;
+		} else {
+			cl = !(z > w);
+			cl = (cl << 1) | !(z < -w);
+			cl = (cl << 1) | !(y > w);
+			cl = (cl << 1) | !(y < -w);
+			cl = (cl << 1) | !(x > w);
+			cl = (cl << 1) | !(x < -w);
+		}
+
+		if (cl & 0x10) {
+			// in front of the near plane: same projection as perspdiv()
+			pvr_vertex_t p;
+			p.x = x;
+			p.y = y;
+			p.z = z;
+			perspdiv(&p, w);
+			t->sx = p.x;
+			t->sy = p.y;
+			t->sz = p.z;
+		}
+		t->cl = cl;
+		t->stamp = track_cache_stamp;
+	}
+	return t;
+}
+
+// Same result as copying the 4 vertices of the face in vs[] and calling
+// render_quad(), but the 4 positions come from the shared vertices.
+// vertex_indices are the shared vertices of face_verts[0..3].
+void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices) {
+	track_vertex_cache_t *t0 = track_vertex(vertex_indices[0]);
+	track_vertex_cache_t *t1 = track_vertex(vertex_indices[1]);
+	track_vertex_cache_t *t2 = track_vertex(vertex_indices[2]);
+	track_vertex_cache_t *t3 = track_vertex(vertex_indices[3]);
+
+	if (!render_clip_free) {
+		// completely outside of one of the planes: nothing to draw
+		if ((t0->cl | t1->cl | t2->cl | t3->cl) != 0x3f) {
+			return;
+		}
+		// a vertex is behind the near plane: let render_quad() clip the quad
+		if ((t0->cl & t1->cl & t2->cl & t3->cl & 0x10) == 0) {
+			memcpy32(vs, face_verts, 128);
+			render_quad(texture_index);
+			return;
+		}
+	}
+
+	memcpy32(vs, face_verts, 128);
+
+	int quad_is_pad = vs[0].oargb > 2;
+	vs[0].oargb = 0;
+
+	vs[0].x = t0->sx;
+	vs[0].y = t0->sy;
+	vs[0].z = t0->sz;
+	vs[1].x = t1->sx;
+	vs[1].y = t1->sy;
+	vs[1].z = t1->sz;
+	vs[2].x = t2->sx;
+	vs[2].y = t2->sy;
+	vs[2].z = t2->sz;
+	vs[3].x = t3->sx;
+	vs[3].y = t3->sy;
+	vs[3].z = t3->sz;
+
+	quad_send(texture_index, 4, quad_is_pad);
+}
+
 
 void  __attribute__((noinline)) render_tri(uint16_t texture_index) {
 	float w0,w1,w2,w3;

@@ -696,7 +696,7 @@ static void page_players_draw(menu_t *menu, int data) {
 }
 
 static void page_players_init(menu_t *menu) {
-	static const char *labels[MAX_HUMAN_PLAYERS] = {"1 PLAYER", "2 PLAYERS", "3 PLAYERS", "4 PLAYERS"};
+	static char *labels[MAX_HUMAN_PLAYERS] = {"1 PLAYER", "2 PLAYERS", "3 PLAYERS", "4 PLAYERS"};
 
 	menu_page_t *page = menu_push(menu, "SELECT NUMBER", page_players_draw);
 	page->subtitle = "OF PLAYERS";

@@ -153,14 +153,31 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 	void *trackpvr = mem_bump((sizeof(pvr_vertex_t) * 4 * g.track.face_count) + 32);
 	g.track.apvr = (pvr_vertex_t *)(((uintptr_t)trackpvr + 31) & ~31);
 
+	// the vertices are kept, every face remembers which ones it uses
+	g.track.shared_vertices = mem_bump(sizeof(vec3_t) * g.track.vertex_count);
+	for (int i = 0; i < g.track.vertex_count; i++) {
+		g.track.shared_vertices[i] = vertices[i];
+	}
+	g.track.face_vidx = mem_bump(sizeof(uint16_t) * 4 * g.track.face_count);
+	render_track_init(g.track.vertex_count);
+
 	uint32_t p = 0;
 	track_face_t *tf = g.track.faces;
 
 	for (int i = 0; i < g.track.face_count; i++) {
-		vec3_t v0 = vertices[get_i16(bytes, &p)];
-		vec3_t v1 = vertices[get_i16(bytes, &p)];
-		vec3_t v2 = vertices[get_i16(bytes, &p)];
-		vec3_t v3 = vertices[get_i16(bytes, &p)];
+		int vi0 = get_i16(bytes, &p);
+		int vi1 = get_i16(bytes, &p);
+		int vi2 = get_i16(bytes, &p);
+		int vi3 = get_i16(bytes, &p);
+		vec3_t v0 = vertices[vi0];
+		vec3_t v1 = vertices[vi1];
+		vec3_t v2 = vertices[vi2];
+		vec3_t v3 = vertices[vi3];
+		// same order as tf_verts below
+		g.track.face_vidx[(i << 2) + 0] = vi3;
+		g.track.face_vidx[(i << 2) + 1] = vi2;
+		g.track.face_vidx[(i << 2) + 2] = vi0;
+		g.track.face_vidx[(i << 2) + 3] = vi1;
 		tf->normal.x = (float)get_i16(bytes, &p) / 4096.0f;
 		tf->normal.y = (float)get_i16(bytes, &p) / 4096.0f;
 		tf->normal.z = (float)get_i16(bytes, &p) / 4096.0f;
@@ -588,8 +605,27 @@ void track_draw_section(section_t *section) {
 	}
 }
 
+// Same as track_draw_section(), the faces use the shared vertices of the
+// track (see render_track_quad)
+void track_draw_section_shared(section_t *section) {
+	track_face_t *face = g.track.faces + section->face_start;
+	const uint16_t *vidx = g.track.face_vidx + (section->face_start << 2);
+	int16_t tstart = g.track.textures.start;
+
+	for (int16_t j = 0; j < section->face_count; j++) {
+		render_track_quad(tstart + face->texture, face->verts, vidx);
+		face++;
+		vidx += 4;
+	}
+}
+
 void track_draw(camera_t *camera) {
 	render_set_model_ident();
+
+	// Split screen: shared vertices, transformed once for this view
+	if (g.num_players > 1) {
+		render_track_begin(g.track.shared_vertices);
+	}
 
 	// Calculate the camera forward vector, so we can cull everything that's
 	// behind. Ideally we'd want to do a full frustum culling here.
@@ -618,7 +654,7 @@ void track_draw(camera_t *camera) {
 					continue;
 				}
 				render_set_clip_free(in_view == 2);
-				track_draw_section(s);
+				track_draw_section_shared(s);
 				render_set_clip_free(0);
 			}
 			else {
