@@ -529,6 +529,16 @@ void render_set_clip_free(int enabled) {
 	render_clip_free = enabled;
 }
 
+static int render_classic = 0;
+
+void render_set_classic_path(int enabled) {
+	render_classic = enabled;
+}
+
+int render_classic_path(void) {
+	return render_classic;
+}
+
 void render_reset_viewport(void) {
 	render_set_viewport(0, 0, 640, 480);
 }

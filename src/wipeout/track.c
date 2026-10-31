@@ -623,7 +623,8 @@ void track_draw(camera_t *camera) {
 	render_set_model_ident();
 
 	// Split screen: shared vertices, transformed once for this view
-	if (g.num_players > 1) {
+	int optimized = (g.num_players > 1) && !render_classic_path();
+	if (optimized) {
 		render_track_begin(g.track.shared_vertices);
 	}
 
@@ -645,7 +646,7 @@ void track_draw(camera_t *camera) {
 		if (cam_dot < s->radius &&
 			dist_sq < drawdist
 		) {
-			if (g.num_players > 1) {
+			if (optimized) {
 				// Split screen: skip the sections outside of the viewport and do not
 				// test the polygons of the ones completely inside. The radius is
 				// multiplied to be sure to enclose the whole section.

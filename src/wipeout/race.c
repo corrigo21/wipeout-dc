@@ -38,6 +38,8 @@
 static bool is_paused = false;
 static bool menu_is_scroll_text = false;
 static int players_finished = 0; // bit mask, one bit per human player
+static bool debug_capture = false; // see race_update()
+static void race_debug_capture_reset(void);
 static float attract_start_time;
 static menu_t *active_menu = NULL;
 extern volatile uint32_t last_five_tracks[5];
@@ -189,7 +191,7 @@ static void race_draw_split(void) {
 	g.render_pilot = g.pilot;
 	render_set_view_2d();
 
-	if (active_menu) {
+	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {
 			vec2i_t size = render_size();
 			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
@@ -205,6 +207,15 @@ void race_update(void) {
 		}
 		if (input_pressed(A_MENU_QUIT)) {
 			race_unpause();
+		}
+
+		// Debug: while paused, the view change button freezes the time, hides the
+		// menu and switches between the classic and the optimized drawing. The two
+		// images can be compared pixel by pixel (see render_set_classic_path).
+		if (input_pressed(A_CHANGE_VIEW)) {
+			debug_capture = true;
+			system_time_scale_set(0);
+			render_set_classic_path(!render_classic_path());
 		}
 	}
 	else {
@@ -286,7 +297,7 @@ void race_update(void) {
 		hud_draw(&g.ships[g.pilot]);
 	}
 
-	if (active_menu) {
+	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {
 			vec2i_t size = render_size();
 			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
@@ -296,6 +307,8 @@ void race_update(void) {
 }
 
 void race_start(void) {
+	race_debug_capture_reset();
+
 	// Human players. Player 0 is the one who picked a ship in the menus.
 	g.num_players = 1;
 	g.human_pilot[0] = g.pilot;
@@ -517,8 +530,15 @@ void race_pause(void) {
 	is_paused = true;
 }
 
+static void race_debug_capture_reset(void) {
+	debug_capture = false;
+	system_time_scale_set(1.0f);
+	render_set_classic_path(0);
+}
+
 void race_unpause(void) {
 	sfx_unpause();
 	is_paused = false;
 	active_menu = NULL;
+	race_debug_capture_reset();
 }

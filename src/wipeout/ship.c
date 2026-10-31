@@ -190,7 +190,7 @@ void ships_draw(void) {
 			}
 
 			if (distance < VIS_TEST_DIST) {
-				if (g.num_players > 1) {
+				if (g.num_players > 1 && !render_classic_path()) {
 					// (the ship is about 500 units long)
 					if (render_sphere_frustum(g.ships[i].position, 600.0f)) {
 						draw_this |= (1 << i);

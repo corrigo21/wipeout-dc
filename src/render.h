@@ -84,6 +84,12 @@ int render_sphere_frustum(vec3_t center, float radius);
 // known to be completely inside of the view frustum).
 void render_set_clip_free(int enabled);
 
+// Debug: when set, the split screen drawing does not use the optimizations
+// (view culling, shared track vertices), to compare the images with the
+// optimized ones. See race_update().
+void render_set_classic_path(int enabled);
+int render_classic_path(void);
+
 // Track faces that share their vertices: each vertex is transformed once per
 // view. render_track_init() is called when the track is loaded,
 // render_track_begin() before drawing the track in a view.
