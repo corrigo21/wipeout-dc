@@ -191,6 +191,15 @@ static void race_draw_split(void) {
 	g.render_pilot = g.pilot;
 	render_set_view_2d();
 
+	if (debug_capture) {
+		// Which drawing is it? Written in the black band between the viewports
+		ui_draw_text_centered(
+			render_classic_path() ? "CLASSIC DRAW" : "OPTIMIZED DRAW",
+			ui_scaled_pos(UI_POS_TOP | UI_POS_CENTER, vec2i(0, 116)),
+			UI_SIZE_8, UI_COLOR_DEFAULT
+		);
+	}
+
 	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {
 			vec2i_t size = render_size();
@@ -216,6 +225,10 @@ void race_update(void) {
 			debug_capture = true;
 			system_time_scale_set(0);
 			render_set_classic_path(!render_classic_path());
+		}
+		else if (debug_capture && (input_pressed(A_MENU_START) || input_pressed(A_MENU_BACK) || input_pressed(A_MENU_SELECT))) {
+			// back to the pause menu
+			race_debug_capture_reset();
 		}
 	}
 	else {
