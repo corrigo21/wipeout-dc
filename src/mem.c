@@ -3,6 +3,7 @@
 
 #include "mem.h"
 #include "utils.h"
+#include "render_stats.h"
 
 static uint8_t __attribute__((aligned(32))) hunk[MEM_HUNK_BYTES];
 static uint32_t bump_len = 0;
@@ -78,3 +79,10 @@ void mem_temp_free(void *p) {
 void mem_temp_check(void) {
 	error_if(temp_len != 0, "Temp memory not free: %lu object(s)", temp_objects_len);
 }
+
+#if RENDER_STATS
+// Diagnostic only: bytes of the hunk in use (see race_stats_overlay)
+uint32_t mem_hunk_used(void) {
+	return bump_len + temp_len;
+}
+#endif

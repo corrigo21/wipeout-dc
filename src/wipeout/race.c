@@ -3,6 +3,8 @@
 #include "../platform.h"
 #include "../system.h"
 #include "../utils.h"
+#include "../render_stats.h"
+#include <stdio.h>
 
 #include "object.h"
 #include "track.h"
@@ -130,6 +132,42 @@ static void race_viewport_rect(int player, int *x, int *y, int *w, int *h) {
 	}
 }
 
+#if RENDER_STATS
+// -----------------------------------------------------------------------------
+// Diagnostic overlay (see render_stats.h): values averaged over 60 frames.
+// Only capital letters, digits and spaces are used, like the game font.
+extern uint32_t mem_hunk_used(void);
+
+static void race_stats_overlay(void) {
+	const render_stats_t *s = render_stats_average();
+	char line[40];
+	int y = 4;
+
+#define STAT_LINE(...) \
+	snprintf(line, sizeof(line), __VA_ARGS__); \
+	ui_draw_text(line, ui_scaled_pos(UI_POS_TOP | UI_POS_LEFT, vec2i(4, y)), UI_SIZE_8, UI_COLOR_ACCENT); \
+	y += 10
+
+	STAT_LINE("%s", render_classic_path() ? "CLASSIC DRAW" : "OPTIMIZED DRAW");
+	STAT_LINE("TRK US %u %u %u %u",
+		(unsigned)render_stats_view_us(0), (unsigned)render_stats_view_us(1),
+		(unsigned)render_stats_view_us(2), (unsigned)render_stats_view_us(3));
+	STAT_LINE("SEC CULL %u PART %u", (unsigned)s->sections_culled, (unsigned)s->sections_partial);
+	STAT_LINE("SEC INSIDE %u CLS %u", (unsigned)s->sections_inside, (unsigned)s->classic_sections);
+	STAT_LINE("FACE IN %u REJ %u", (unsigned)s->faces_in, (unsigned)s->faces_rejected);
+	STAT_LINE("FACE FB %u SENT %u", (unsigned)s->faces_fallback, (unsigned)s->faces_sent);
+	STAT_LINE("VTX REQ %u", (unsigned)s->vtx_requests);
+	STAT_LINE("HIT %u MISS %u %s", (unsigned)s->vtx_hits, (unsigned)s->vtx_misses,
+		((int)s->vtx_requests - (int)s->vtx_hits - (int)s->vtx_misses) <= 1 ? "OK" : "ERR");
+	STAT_LINE("XFORM SHARED %u", (unsigned)s->xform_shared);
+	STAT_LINE("XFORM CLASSIC %u", (unsigned)s->xform_classic);
+	STAT_LINE("QUAD CALL %u REJ %u", (unsigned)s->quad_calls, (unsigned)s->quad_rejected);
+	STAT_LINE("QUADS TO PVR %u", (unsigned)s->quads_to_pvr);
+	STAT_LINE("HUNK KB %u OF %u", (unsigned)(mem_hunk_used() / 1024), (unsigned)(MEM_HUNK_BYTES / 1024));
+#undef STAT_LINE
+}
+#endif
+
 static void race_draw_split(void) {
 	int x, y, w, h;
 
@@ -199,6 +237,11 @@ static void race_draw_split(void) {
 			UI_SIZE_8, UI_COLOR_DEFAULT
 		);
 	}
+
+#if RENDER_STATS
+	race_stats_overlay();
+	render_stats_frame_end();
+#endif
 
 	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {
@@ -309,6 +352,11 @@ void race_update(void) {
 	if (flags_is(g.ships[g.pilot].flags, SHIP_RACING)) {
 		hud_draw(&g.ships[g.pilot]);
 	}
+
+#if RENDER_STATS
+	race_stats_overlay();
+	render_stats_frame_end();
+#endif
 
 	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {

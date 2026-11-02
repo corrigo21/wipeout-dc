@@ -20,6 +20,7 @@
 #include "mem.h"
 #include "utils.h"
 #include "wipeout/game.h"
+#include "render_stats.h"
 #include <kos.h>
 #include "alloc.h"
 
@@ -539,6 +540,90 @@ int render_classic_path(void) {
 	return render_classic;
 }
 
+// -----------------------------------------------------------------------------
+// Diagnostic instrumentation (see render_stats.h). Compiled only when
+// RENDER_STATS is not 0. None of this changes how anything is drawn.
+#if RENDER_STATS
+render_stats_t render_stats;
+static int stats_in_track = 0;
+static uint64_t stats_view_ns[RENDER_STATS_VIEWS];
+static uint64_t stats_sum[STAT_FIELDS];
+static uint64_t stats_sum_ns[RENDER_STATS_VIEWS];
+static render_stats_t stats_shown;
+static uint32_t stats_shown_us[RENDER_STATS_VIEWS];
+static int stats_frames = 0;
+
+#if RENDER_STATS & 1
+#define STAT_QUAD_CALL() do { if (stats_in_track) { render_stats.quad_calls++; render_stats.xform_classic += 4; } } while (0)
+#define STAT_QUAD_REJECT() do { if (stats_in_track) { render_stats.quad_rejected++; } } while (0)
+#define STAT_QUAD_SENT() do { if (stats_in_track) { render_stats.quads_to_pvr++; } } while (0)
+#else
+#define STAT_QUAD_CALL() ((void)0)
+#define STAT_QUAD_REJECT() ((void)0)
+#define STAT_QUAD_SENT() ((void)0)
+#endif
+
+uint64_t render_stats_track_begin(void) {
+	stats_in_track = 1;
+#if RENDER_STATS & 2
+	return timer_ns_gettime64();
+#else
+	return 0;
+#endif
+}
+
+void render_stats_track_end(uint64_t start, int view) {
+#if RENDER_STATS & 2
+	if (view < 0 || view >= RENDER_STATS_VIEWS) {
+		view = 0;
+	}
+	stats_view_ns[view] += timer_ns_gettime64() - start;
+#else
+	(void)start;
+	(void)view;
+#endif
+	stats_in_track = 0;
+}
+
+void render_stats_frame_end(void) {
+	const uint32_t *counters = (const uint32_t *)&render_stats;
+	for (unsigned i = 0; i < STAT_FIELDS; i++) {
+		stats_sum[i] += counters[i];
+	}
+	for (int v = 0; v < RENDER_STATS_VIEWS; v++) {
+		stats_sum_ns[v] += stats_view_ns[v];
+		stats_view_ns[v] = 0;
+	}
+	memset(&render_stats, 0, sizeof(render_stats));
+
+	// average over 60 frames
+	if (++stats_frames >= 60) {
+		uint32_t *shown = (uint32_t *)&stats_shown;
+		for (unsigned i = 0; i < STAT_FIELDS; i++) {
+			shown[i] = (uint32_t)(stats_sum[i] / 60);
+			stats_sum[i] = 0;
+		}
+		for (int v = 0; v < RENDER_STATS_VIEWS; v++) {
+			stats_shown_us[v] = (uint32_t)(stats_sum_ns[v] / 60 / 1000);
+			stats_sum_ns[v] = 0;
+		}
+		stats_frames = 0;
+	}
+}
+
+const render_stats_t *render_stats_average(void) {
+	return &stats_shown;
+}
+
+uint32_t render_stats_view_us(int view) {
+	return stats_shown_us[view];
+}
+#else
+#define STAT_QUAD_CALL() ((void)0)
+#define STAT_QUAD_REJECT() ((void)0)
+#define STAT_QUAD_SENT() ((void)0)
+#endif
+
 void render_reset_viewport(void) {
 	render_set_viewport(0, 0, 640, 480);
 }
@@ -756,6 +841,7 @@ void render_hud_quad(uint16_t texture_index) {
 
 // Sends the (already projected) vertices of a quad to the graphics chip
 static inline __attribute__((always_inline)) void quad_send(uint16_t texture_index, int sendverts, int quad_is_pad) {
+	STAT_QUAD_SENT();
 	// anything but boost/item pads
 	if (!quad_is_pad) {
 		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
@@ -811,6 +897,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 }
 
 void  __attribute__((noinline)) render_quad(uint16_t texture_index) {
+	STAT_QUAD_CALL();
 	// ((vs[0].z >= -w0) | ((vs[1].z >= -w1) << 1) | ((vs[2].z >= -w2) << 2) | ((vs[3].z >= -w3) << 3))
 	uint32_t vismask;
 	uint8_t cl0, cl1, cl2, cl3;
@@ -861,8 +948,10 @@ void  __attribute__((noinline)) render_quad(uint16_t texture_index) {
 
 		vismask |= (cl3 & 0x10) >> 1;
 
-		if ((cl0 | cl1 | cl2 | cl3) != 0x3f)
+		if ((cl0 | cl1 | cl2 | cl3) != 0x3f) {
+			STAT_QUAD_REJECT();
 			return;
+		}
 	}
 
 	int sendverts = 4;
@@ -1089,7 +1178,10 @@ void render_track_begin(const vec3_t *vertices) {
 
 static inline track_vertex_cache_t *track_vertex(int index) {
 	track_vertex_cache_t *t = &track_cache[index];
+	STAT_INC(vtx_requests);
 	if (t->stamp != track_cache_stamp) {
+		STAT_INC(vtx_misses);
+		STAT_INC(xform_shared);
 		float x = track_positions[index].x;
 		float y = track_positions[index].y;
 		float z = track_positions[index].z;
@@ -1123,6 +1215,11 @@ static inline track_vertex_cache_t *track_vertex(int index) {
 		t->cl = cl;
 		t->stamp = track_cache_stamp;
 	}
+#if RENDER_STATS & 1
+	else {
+		render_stats.vtx_hits++;
+	}
+#endif
 	return t;
 }
 
@@ -1130,6 +1227,7 @@ static inline track_vertex_cache_t *track_vertex(int index) {
 // render_quad(), but the 4 positions come from the shared vertices.
 // vertex_indices are the shared vertices of face_verts[0..3].
 void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices) {
+	STAT_INC(faces_in);
 	track_vertex_cache_t *t0 = track_vertex(vertex_indices[0]);
 	track_vertex_cache_t *t1 = track_vertex(vertex_indices[1]);
 	track_vertex_cache_t *t2 = track_vertex(vertex_indices[2]);
@@ -1138,10 +1236,12 @@ void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, c
 	if (!render_clip_free) {
 		// completely outside of one of the planes: nothing to draw
 		if ((t0->cl | t1->cl | t2->cl | t3->cl) != 0x3f) {
+			STAT_INC(faces_rejected);
 			return;
 		}
 		// a vertex is behind the near plane: let render_quad() clip the quad
 		if ((t0->cl & t1->cl & t2->cl & t3->cl & 0x10) == 0) {
+			STAT_INC(faces_fallback);
 			memcpy32(vs, face_verts, 128);
 			render_quad(texture_index);
 			return;
@@ -1166,6 +1266,7 @@ void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, c
 	vs[3].y = t3->sy;
 	vs[3].z = t3->sz;
 
+	STAT_INC(faces_sent);
 	quad_send(texture_index, 4, quad_is_pad);
 }
 

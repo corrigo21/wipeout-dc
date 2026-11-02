@@ -3,6 +3,7 @@
 #include "../render.h"
 #include "../system.h"
 #include "../platform.h"
+#include "../render_stats.h"
 
 #include "object.h"
 #include "track.h"
@@ -574,6 +575,8 @@ extern pvr_vertex_t vs[5];
 extern void memcpy32(const void *dst, const void *src, size_t s);
 
 void track_draw_section(section_t *section) {
+	STAT_INC(classic_sections);
+	STAT_ADD(classic_faces, section->face_count);
 	track_face_t *face = g.track.faces + section->face_start;
 	int16_t face_count = section->face_count;
 	int16_t tstart = g.track.textures.start;
@@ -620,6 +623,7 @@ void track_draw_section_shared(section_t *section) {
 }
 
 void track_draw(camera_t *camera) {
+	STAT_TRACK_BEGIN();
 	render_set_model_ident();
 
 	// Split screen: shared vertices, transformed once for this view
@@ -652,8 +656,17 @@ void track_draw(camera_t *camera) {
 				// multiplied to be sure to enclose the whole section.
 				int in_view = render_sphere_frustum(s->center, s->radius * 1.75f);
 				if (in_view == 0) {
+					STAT_INC(sections_culled);
 					continue;
 				}
+#if RENDER_STATS & 1
+				if (in_view == 2) {
+					STAT_INC(sections_inside);
+				}
+				else {
+					STAT_INC(sections_partial);
+				}
+#endif
 				render_set_clip_free(in_view == 2);
 				track_draw_section_shared(s);
 				render_set_clip_free(0);
@@ -663,6 +676,7 @@ void track_draw(camera_t *camera) {
 			}
 		}
 	}
+	STAT_TRACK_END(g.ships[g.render_pilot].player_index);
 }
 
 void track_cycle_pickups(void) {
