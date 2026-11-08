@@ -15,7 +15,7 @@
 // After changing this value, run "make clean" then "make".
 // -----------------------------------------------------------------------------
 #ifndef RENDER_STATS
-#define RENDER_STATS 0
+#define RENDER_STATS 1
 #endif
 
 #if RENDER_STATS
