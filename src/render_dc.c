@@ -533,6 +533,11 @@ void render_set_clip_free(int enabled) {
 static int render_classic = 0;
 
 void render_set_classic_path(int enabled) {
+#if RENDER_STATS
+	if (enabled != render_classic) {
+		render_stats_reset();
+	}
+#endif
 	render_classic = enabled;
 }
 
@@ -552,6 +557,7 @@ static uint64_t stats_sum_ns[RENDER_STATS_VIEWS];
 static render_stats_t stats_shown;
 static uint32_t stats_shown_us[RENDER_STATS_VIEWS];
 static int stats_frames = 0;
+static int stats_ready = 0;
 
 #if RENDER_STATS & 1
 #define STAT_QUAD_CALL() do { if (stats_in_track) { render_stats.quad_calls++; render_stats.xform_classic += 4; } } while (0)
@@ -608,7 +614,23 @@ void render_stats_frame_end(void) {
 			stats_sum_ns[v] = 0;
 		}
 		stats_frames = 0;
+		stats_ready = 1;
 	}
+}
+
+void render_stats_reset(void) {
+	memset(&render_stats, 0, sizeof(render_stats));
+	memset(stats_sum, 0, sizeof(stats_sum));
+	memset(stats_sum_ns, 0, sizeof(stats_sum_ns));
+	memset(stats_view_ns, 0, sizeof(stats_view_ns));
+	memset(&stats_shown, 0, sizeof(stats_shown));
+	memset(stats_shown_us, 0, sizeof(stats_shown_us));
+	stats_frames = 0;
+	stats_ready = 0;
+}
+
+int render_stats_ready(void) {
+	return stats_ready;
 }
 
 const render_stats_t *render_stats_average(void) {

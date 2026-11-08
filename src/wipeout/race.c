@@ -148,7 +148,7 @@ static void race_stats_overlay(void) {
 	ui_draw_text(line, ui_scaled_pos(UI_POS_TOP | UI_POS_LEFT, vec2i(4, y)), UI_SIZE_8, UI_COLOR_ACCENT); \
 	y += 10
 
-	STAT_LINE("%s", render_classic_path() ? "CLASSIC DRAW" : "OPTIMIZED DRAW");
+	STAT_LINE("%s %s", render_classic_path() ? "CLASSIC DRAW" : "OPTIMIZED DRAW", render_stats_ready() ? "" : "WAIT");
 	STAT_LINE("TRK US %u %u %u %u",
 		(unsigned)render_stats_view_us(0), (unsigned)render_stats_view_us(1),
 		(unsigned)render_stats_view_us(2), (unsigned)render_stats_view_us(3));

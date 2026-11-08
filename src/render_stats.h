@@ -68,6 +68,8 @@ void render_stats_track_end(uint64_t start, int view);
 
 // Once per frame, after everything is drawn: averages over 60 frames.
 void render_stats_frame_end(void);
+void render_stats_reset(void);   // forgets the averages (the mode has changed)
+int render_stats_ready(void);    // 1 once a full 60 frames average is available
 const render_stats_t *render_stats_average(void);
 uint32_t render_stats_view_us(int view);
 
