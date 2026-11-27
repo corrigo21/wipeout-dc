@@ -85,10 +85,15 @@ int render_sphere_frustum(vec3_t center, float radius);
 void render_set_clip_free(int enabled);
 
 // Debug: when set, the split screen drawing does not use the optimizations
-// (view culling, shared track vertices), to compare the images with the
-// optimized ones. See race_update().
+// (view culling, shared track vertices, back faces rejected by the CPU), to
+// compare the images with the optimized ones. See race_update().
 void render_set_classic_path(int enabled);
 int render_classic_path(void);
+
+// Back faces rejected by the CPU (see object_draw): margin for the current
+// viewport, in clip space. A face is rejected when det[x y w] of its vertices
+// is above this value times w0 * w1 * w2.
+float render_back_face_threshold(void);
 
 // Track faces that share their vertices: each vertex is transformed once per
 // view. render_track_init() is called when the track is loaded,

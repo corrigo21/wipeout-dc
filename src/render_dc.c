@@ -545,6 +545,20 @@ int render_classic_path(void) {
 	return render_classic;
 }
 
+// Back faces rejected by the CPU: a face is only rejected when its screen area
+// (the parallelogram, twice the triangle) is below -BACK_FACE_MARGIN square
+// pixels. The screen area is -half_width * half_height * det[x y w] / (w0 w1 w2)
+// (see perspdiv()), hence the threshold in clip space.
+#define BACK_FACE_MARGIN 0.01f
+
+float render_back_face_threshold(void) {
+#if RENDER_USE_FSAA
+	return BACK_FACE_MARGIN / (640.0f * vp_hh);
+#else
+	return BACK_FACE_MARGIN / (vp_hw * vp_hh);
+#endif
+}
+
 // -----------------------------------------------------------------------------
 // Diagnostic instrumentation (see render_stats.h). Compiled only when
 // RENDER_STATS is not 0. None of this changes how anything is drawn.

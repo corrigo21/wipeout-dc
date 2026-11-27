@@ -697,6 +697,65 @@ static void (*trifunc)(uint16_t texture_index, float *w);
 
 int xform_all_verts(vector_t *output, vector_t *input, int c);
 
+// -----------------------------------------------------------------------------
+// Back faces rejected by the CPU (split screen, optimized path only).
+// A single sided polygon (PRM_SINGLE_SIDED) that faces away from the camera is
+// sent with a "cull CCW" header and thrown away by the PowerVR. Throwing it
+// away here instead avoids copying, clipping, projecting and sending it.
+// With the transformed vertices (x, y, w) and w > 0, the screen area of a
+// triangle is a = -half_width * half_height * D / (w0 * w1 * w2), with
+// D = det[x y w] of its 3 vertices; the PowerVR rejects a < 0, so D > 0.
+// A small margin (render_back_face_threshold) leaves the faces seen almost
+// edge-on to the PowerVR. Only done for objects completely in front of the
+// near plane (they use the _noclip functions), so that the polygons that are
+// still sent get exactly the same headers: the image does not change.
+
+// size of each primitive type, to step over a rejected one
+static const uint8_t prm_size[9] = {
+	0, sizeof(F3), sizeof(FT3), sizeof(F4), sizeof(FT4), sizeof(G3), sizeof(GT3), sizeof(G4), sizeof(GT4)
+};
+
+static inline float det_xyw(const vector_t *a, const vector_t *b, const vector_t *c) {
+	return a->x * (b->y * c->w - b->w * c->y)
+	     - a->y * (b->x * c->w - b->w * c->x)
+	     + a->w * (b->x * c->y - b->y * c->x);
+}
+
+// 1 when the triangle (a, b, c) certainly faces away from the camera
+static inline int tri_faces_away(const vector_t *a, const vector_t *b, const vector_t *c, float threshold) {
+	if (a->w <= 0.0f || b->w <= 0.0f || c->w <= 0.0f) {
+		return 0;
+	}
+	return det_xyw(a, b, c) > threshold * (a->w * b->w * c->w);
+}
+
+static inline int prm_faces_away(Prm poly, int16_t type, const vector_t *v, float threshold) {
+	const int16_t *c = poly.sptr + 2; // coords come right after type and flag
+	if (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4) {
+		// a quad is a strip of 2 triangles, (0, 1, 2) and (2, 1, 3)
+		return tri_faces_away(&v[c[0]], &v[c[1]], &v[c[2]], threshold) &&
+		       tri_faces_away(&v[c[2]], &v[c[1]], &v[c[3]], threshold);
+	}
+	if (!tri_faces_away(&v[c[0]], &v[c[1]], &v[c[2]], threshold)) {
+		return 0;
+	}
+	// render_tri_noxform_noclip() sets the blend mode from the alpha of the
+	// first vertex, and the following quads keep it: only reject the triangle
+	// when that blend mode would not change.
+	uint32_t argb;
+	switch (type) {
+	case PRM_TYPE_F3:  argb = poly.f3->color; break;
+	case PRM_TYPE_FT3: argb = poly.ft3->color; break;
+	case PRM_TYPE_G3:  argb = poly.g3->color[0]; break;
+	default:           argb = poly.gt3->color[0]; break;
+	}
+	render_blend_mode_t mode = RENDER_BLEND_NORMAL;
+	if ((argb & 0xff000000) < 0xff000000 && (argb & 0xff000000) != 0x60000000) {
+		mode = RENDER_BLEND_BRIGHTBRIGHT;
+	}
+	return mode == render_state.blend_mode;
+}
+
 void object_draw(Object *object, mat4_t *mat) {
 	vector_t *vertex = object->xform;
 	Prm poly = {.primitive = object->primitives};
@@ -716,6 +775,10 @@ void object_draw(Object *object, mat4_t *mat) {
 		trifunc = render_tri_noxform;
 	}
 
+	// back faces rejected here (see prm_faces_away), split screen only
+	const int reject_back = wtest && g.num_players > 1 && !render_classic_path();
+	const float back_threshold = reject_back ? render_back_face_threshold() : 0.0f;
+
 	for (int i = 0; i < primitives_len; i++) {
 		int coord0;
 		int coord1;
@@ -723,6 +786,12 @@ void object_draw(Object *object, mat4_t *mat) {
 		int coord3;
 		uint32_t argb;
 		int16_t type = poly.primitive->type;
+
+		if (reject_back && type && type < 9 && flags_is(poly.primitive->flag, PRM_SINGLE_SIDED) &&
+		    prm_faces_away(poly, type, vertex, back_threshold)) {
+			poly.ptr += prm_size[type];
+			continue;
+		}
 
 		if (type && type < 9) {
 			if (flags_is(poly.primitive->flag, PRM_SINGLE_SIDED)) {
