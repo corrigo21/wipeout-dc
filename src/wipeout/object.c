@@ -817,6 +817,19 @@ static void object_find_strip_pairs(Object *object) {
 	}
 }
 
+bool object_final_cull(Object *object) {
+	Prm poly = {.primitive = object->primitives};
+	bool cull = true;
+	for (int i = 0; i < object->primitives_len; i++) {
+		const int16_t type = poly.primitive->type;
+		// as both loops of object_draw(): a polygon sets it from its flags,
+		// anything else (sprites) enables it
+		cull = (type >= PRM_TYPE_F3 && type <= PRM_TYPE_GT4) ? flags_is(poly.primitive->flag, PRM_SINGLE_SIDED) : true;
+		poly.ptr += prm_list_size(type);
+	}
+	return cull;
+}
+
 // blend mode of a triangle, as render_tri_noxform_noclip() sets it
 static inline int blend_is_bright(uint32_t argb) {
 	return (argb & 0xff000000) < 0xff000000 && (argb & 0xff000000) != 0x60000000;

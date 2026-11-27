@@ -17,9 +17,18 @@
 
 static Object *droid_model;
 
+// Split screen (see droid_draw()): bounding sphere of the model (its radius is
+// the largest coordinate of a vertex: 1.75 covers the corners of that cube, as
+// in scene_draw_objects()), and the backface culling state that drawing it
+// leaves behind.
+static float droid_view_radius;
+static bool droid_final_cull;
+
 void droid_load(void) {
 	texture_list_t droid_textures = image_get_compressed_textures("wipeout/common/rescu.cmp");
 	droid_model = objects_load("wipeout/common/rescu.prm", droid_textures);
+	droid_view_radius = droid_model->radius * 1.75f;
+	droid_final_cull = object_final_cull(droid_model);
 }
 
 void droid_init(droid_t *droid, ship_t *ship) {
@@ -50,6 +59,16 @@ void droid_init(droid_t *droid, ship_t *ship) {
 void droid_draw(droid_t *droid) {
 	uint32_t color;
 	droid->cycle_timer += system_tick() * twopi_i754;
+
+	// Split screen: every view draws the droids of all players. When a droid
+	// is completely outside of this view (beyond one of its sides, behind the
+	// camera or beyond the far plane), none of its polygons would be drawn:
+	// skip it, leaving the backface culling state as object_draw() would. The
+	// color timer above still advances, so the colors do not change.
+	if (g.num_players > 1 && !render_classic_path() && !render_sphere_frustum(droid->position, droid_view_radius)) {
+		render_set_cull_backface(droid_final_cull);
+		return;
+	}
 
 	Prm prm = {.primitive = droid_model->primitives};
 	int rf = sinf(droid->cycle_timer) * 127 + 128;

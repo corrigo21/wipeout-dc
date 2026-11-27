@@ -405,4 +405,9 @@ typedef union Prm {
 Object *objects_load(char *name, texture_list_t tl);
 void object_draw(Object *object, mat4_t *mat);
 
+// The backface culling state that object_draw() leaves behind, even when
+// nothing of the object is in the view: that of its last primitive. For an
+// object with at least one primitive.
+bool object_final_cull(Object *object);
+
 #endif
