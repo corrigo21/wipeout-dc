@@ -365,6 +365,10 @@ typedef struct Object {
 	struct Object *next; // Next object in list
 
 	vector_t *xform; // storage for transformed object verts
+
+	// split screen: pairs of triangles sent as one strip, NULL if none
+	// (see object_find_strip_pairs() in object.c)
+	uint8_t *strip_pairs;
 }  Object;
 
 typedef union Prm {

@@ -32,6 +32,8 @@ typedef struct other_state {
 
 static other_state_t vars;
 
+static void object_find_strip_pairs(Object *object);
+
 Object *objects_load(char *name, texture_list_t tl) {
 	vars.ws = &w[0];
 	vars.evs = &vs[0];
@@ -632,6 +634,7 @@ Object *objects_load(char *name, texture_list_t tl) {
 			} // switch
 		} // each prim
 
+		object_find_strip_pairs(object);
 	} // each object
 
 	mem_temp_free(bytes);
@@ -708,7 +711,8 @@ int xform_all_verts(vector_t *output, vector_t *input, int c);
 //  - single sided (PRM_SINGLE_SIDED) and facing away from the camera (screen
 //    area below -BACK_FACE_MARGIN): skipped, the graphics chip would have
 //    thrown it away (it is sent with a "cull CCW" header);
-//  - otherwise sent, already projected.
+//  - otherwise sent, already projected;
+//  - pairs of triangles (strip_pairs): sent as one strip, see below.
 // The polygons that are sent get exactly the same headers as before. When the
 // last polygon in the view is a skipped back face, its header alone is sent,
 // so that the graphics chip ends in the same state as before: render_quad(),
@@ -728,9 +732,179 @@ static inline void set_position(pvr_vertex_t *d, const vector_t *s) {
 	d->z = s->z;
 }
 
+// -----------------------------------------------------------------------------
+// Split screen, objects drawn by object_draw_projected(): pairs of triangles
+// sent as one strip of 4 vertices v0, v1, v2, v3, that is the triangles
+// (v0, v1, v2) and (v1, v2, v3): the same 2 triangles, drawn in the same
+// order, but 4 vertices prepared and sent instead of 6, and one polygon less
+// to handle. The 2 triangles must follow each other in the list of the object
+// (the scenery is drawn in the transparent list, in the order of the list),
+// be of type GT3 (nearly all the triangles of the scenery), have the same
+// flags and texture, share the side (v1, v2) and go along it in opposite
+// directions (both face the same way), and have the same texture coordinates
+// and colors on v1 and v2.
+// strip_pairs[i] is set for the first triangle of each pair: STRIP_PAIR |
+// (corner of the first triangle that is v0) << 2 | (corner of the second
+// triangle that is v3).
+// One difference with the triangles sent one by one: object_draw() gives an
+// offset color of 1 (1/255 of blue) to the first corner of each GT3 triangle,
+// and a vertex of a strip has a single offset color for both triangles, so
+// that of the second triangle can move to another corner or disappear.
+
+#define STRIP_PAIR 0x80
+
+static const uint8_t corner_next[3] = {1, 2, 0}; // (k + 1) % 3
+static const uint8_t corner_prev[3] = {2, 0, 1}; // (k + 2) % 3
+
+static int strip_pair_find(const GT3 *t1, const GT3 *t2) {
+	const int16_t *c1 = t1->coords;
+	const int16_t *c2 = t2->coords;
+
+	if (t1->flag != t2->flag || flags_is(t1->flag, PRM_SHIP_ENGINE) || t1->texture != t2->texture) {
+		return 0;
+	}
+	if (c1[0] == c1[1] || c1[1] == c1[2] || c1[2] == c1[0] || c2[0] == c2[1] || c2[1] == c2[2] || c2[2] == c2[0]) {
+		return 0;
+	}
+	for (int a = 0; a < 3; a++) {
+		const int b = corner_next[a]; // corners of t1 that are v1 and v2
+		const int c = corner_prev[a];
+		for (int k = 0; k < 3; k++) {
+			const int kb = corner_prev[k]; // corners of t2 that are v1 and v2
+			const int kc = corner_next[k];
+			if (c2[kb] != c1[b] || c2[kc] != c1[c] || c2[k] == c1[a]) {
+				continue;
+			}
+			// the shared side: same texture coordinates and colors on both triangles
+			if (t1->u[b] == t2->u[kb] && t1->v[b] == t2->v[kb] && t1->color[b] == t2->color[kb] &&
+			    t1->u[c] == t2->u[kc] && t1->v[c] == t2->v[kc] && t1->color[c] == t2->color[kc]) {
+				return STRIP_PAIR | (a << 2) | k;
+			}
+			return 0;
+		}
+	}
+	return 0;
+}
+
+static inline int prm_list_size(int16_t type) {
+	return (type == PRM_TYPE_TSPR || type == PRM_TYPE_BSPR) ? (int)sizeof(SPR) : prm_size[type];
+}
+
+// Called once the primitives of an object are loaded
+static void object_find_strip_pairs(Object *object) {
+	uint8_t *pairs = mem_bump(object->primitives_len);
+	int found = 0;
+	Prm poly = {.primitive = object->primitives};
+
+	for (int i = 0; i < object->primitives_len; i++) {
+		Prm next = {.ptr = poly.ptr + prm_list_size(poly.primitive->type)};
+		if (i + 1 < object->primitives_len && poly.primitive->type == PRM_TYPE_GT3 && next.primitive->type == PRM_TYPE_GT3) {
+			const int pair = strip_pair_find(poly.gt3, next.gt3);
+			if (pair) {
+				pairs[i] = pair;
+				found++;
+				i++;
+				next.ptr += sizeof(GT3);
+			}
+		}
+		poly = next;
+	}
+
+	if (found) {
+		object->strip_pairs = pairs;
+	} else {
+		mem_reset(pairs); // nothing to keep
+	}
+}
+
+// blend mode of a triangle, as render_tri_noxform_noclip() sets it
+static inline int blend_is_bright(uint32_t argb) {
+	return (argb & 0xff000000) < 0xff000000 && (argb & 0xff000000) != 0x60000000;
+}
+
+enum {
+	PAIR_ONE_BY_ONE,   // to draw one by one
+	PAIR_SENT,         // sent as a strip
+	PAIR_FACING_AWAY,  // both facing away: skipped
+	PAIR_OUTSIDE,      // both outside of the view: skipped
+};
+
+// The pair of triangles t1, t1 + 1. They are drawn one by one when only one of
+// them is in the view (the graphics chip would draw the other one, even
+// beyond the far plane), when the colors of the shared side or the blend
+// modes differ (some objects change their colors during the race: droids,
+// ships, weapons), or for a glowing weapon (pad1 == 1000: offset color).
+static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const vector_t *vertex, const uint8_t *codes, pvr_vertex_t *vs) {
+	const GT3 *t2 = t1 + 1;
+	const int a = (pair >> 2) & 3; // corners of t1 that are v0, v1, v2
+	const int b = corner_next[a];
+	const int c = corner_prev[a];
+	const int k = pair & 3;        // corner of t2 that is v3
+	const int i0 = t1->coords[a];
+	const int i1 = t1->coords[b];
+	const int i2 = t1->coords[c];
+	const int i3 = t2->coords[k];
+
+	const uint8_t in1 = codes[i0] | codes[i1] | codes[i2];
+	const uint8_t in2 = codes[i1] | codes[i2] | codes[i3];
+	if (in1 != 0x1f || in2 != 0x1f) {
+		return (in1 != 0x1f && in2 != 0x1f) ? PAIR_OUTSIDE : PAIR_ONE_BY_ONE;
+	}
+	if (t1->color[b] != t2->color[corner_prev[k]] || t1->color[c] != t2->color[corner_next[k]]
+	    || blend_is_bright(t1->color[0]) != blend_is_bright(t2->color[0])
+	    || t1->pad1 == 1000 || t2->pad1 == 1000) {
+		return PAIR_ONE_BY_ONE;
+	}
+
+	render_set_blend_mode(blend_is_bright(t1->color[0]) ? RENDER_BLEND_BRIGHTBRIGHT : RENDER_BLEND_NORMAL);
+
+	const vector_t *p0 = &vertex[i0];
+	const vector_t *p1 = &vertex[i1];
+	const vector_t *p2 = &vertex[i2];
+	const vector_t *p3 = &vertex[i3];
+	if (single
+	    && (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y) < -BACK_FACE_MARGIN
+	    && (p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y) < -BACK_FACE_MARGIN) {
+		return PAIR_FACING_AWAY;
+	}
+	// when only one of them faces away, the graphics chip throws it away
+
+	render_set_cull_backface(single);
+
+	set_position(&vs[0], p0);
+	set_position(&vs[1], p1);
+	set_position(&vs[2], p2);
+	set_position(&vs[3], p3);
+	vs[0].u = t1->u[a];
+	vs[0].v = t1->v[a];
+	vs[0].argb = t1->color[a];
+	vs[1].u = t1->u[b];
+	vs[1].v = t1->v[b];
+	vs[1].argb = t1->color[b];
+	vs[2].u = t1->u[c];
+	vs[2].v = t1->v[c];
+	vs[2].argb = t1->color[c];
+	vs[3].u = t2->u[k];
+	vs[3].v = t2->v[k];
+	vs[3].argb = t2->color[k];
+	vs[2].flags = PVR_CMD_VERTEX;
+	vs[3].flags = PVR_CMD_VERTEX_EOL;
+	// offset color 1 on the first corner of t1, and of t2 when it is v3
+	vs[0].oargb = (a == 0);
+	vs[1].oargb = (b == 0);
+	vs[2].oargb = (c == 0);
+	vs[3].oargb = (k == 0);
+
+	render_quad_projected(t1->texture);
+
+	vs[1].oargb = vs[2].oargb = vs[3].oargb = 0; // as everywhere else
+	return PAIR_SENT;
+}
+
 static void object_draw_projected(Object *object, mat4_t *mat) {
 	const vector_t *vertex = object->xform; // once projected: x, y on screen, z = 1/w
 	const uint8_t *codes = vertex_codes;
+	const uint8_t *pairs = object->strip_pairs;
 	Prm poly = {.primitive = object->primitives};
 	pvr_vertex_t *vs = vars.evs;
 	bool final_cull = render_state.cull_en;
@@ -756,6 +930,22 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 		const int quad = (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4);
 		const bool single = flags_is(poly.primitive->flag, PRM_SINGLE_SIDED);
 		final_cull = single;
+
+		if (pairs && pairs[i]) {
+			// this triangle and the next one, as a strip
+			const int done = strip_pair_draw(poly.gt3, pairs[i], single, vertex, codes, vs);
+			if (done != PAIR_ONE_BY_ONE) {
+				if (done == PAIR_SENT) {
+					skipped_last = 0;
+				} else if (done == PAIR_FACING_AWAY) {
+					skipped_last = 1;
+					skipped_texture = poly.gt3->texture;
+				}
+				poly.ptr += 2 * sizeof(GT3);
+				i++;
+				continue;
+			}
+		}
 
 		// outside of one side of the view
 		uint8_t inside = codes[c[0]] | codes[c[1]] | codes[c[2]];
