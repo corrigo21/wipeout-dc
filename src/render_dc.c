@@ -545,20 +545,6 @@ int render_classic_path(void) {
 	return render_classic;
 }
 
-// Back faces rejected by the CPU: a face is only rejected when its screen area
-// (the parallelogram, twice the triangle) is below -BACK_FACE_MARGIN square
-// pixels. The screen area is -half_width * half_height * det[x y w] / (w0 w1 w2)
-// (see perspdiv()), hence the threshold in clip space.
-#define BACK_FACE_MARGIN 0.01f
-
-float render_back_face_threshold(void) {
-#if RENDER_USE_FSAA
-	return BACK_FACE_MARGIN / (640.0f * vp_hh);
-#else
-	return BACK_FACE_MARGIN / (vp_hw * vp_hh);
-#endif
-}
-
 // -----------------------------------------------------------------------------
 // Diagnostic instrumentation (see render_stats.h). Compiled only when
 // RENDER_STATS is not 0. None of this changes how anything is drawn.
@@ -2012,6 +1998,83 @@ void  __attribute__((noinline)) render_tri_noxform_noclip(uint16_t texture_index
 	}
 
 	pvr_prim(vs, 96);
+}
+
+// -----------------------------------------------------------------------------
+// Split screen, objects completely in front of the near plane (see
+// object_draw_projected() in object.c): every vertex is clipped and projected
+// once, instead of once for each polygon that uses it, and the polygons are
+// sent already projected.
+
+// Clip code and projection of every vertex, in place: x and y become screen
+// coordinates and z becomes 1/w, exactly as perspdiv() does for each polygon
+// in render_quad_noxform_noclip(). The clip code has the same bits as there
+// (a bit is set when the vertex is inside of that side of the view).
+void render_project_vertices(vector_t *v, uint8_t *codes, int count) {
+	for (int i = 0; i < count; i++) {
+		const float x = v[i].x;
+		const float y = v[i].y;
+		const float z = v[i].z;
+		const float w = v[i].w;
+		uint8_t cl = !(z > w);
+		cl = (cl << 1) | !(y > w);
+		cl = (cl << 1) | !(y < -w);
+		cl = (cl << 1) | !(x > w);
+		cl = (cl << 1) | !(x < -w);
+		codes[i] = cl;
+
+		pvr_vertex_t p;
+		p.x = x;
+		p.y = y;
+		perspdiv(&p, w);
+		v[i].x = p.x;
+		v[i].y = p.y;
+		v[i].z = p.z;
+	}
+}
+
+// Same header handling as render_quad_noxform_noclip()
+static inline void projected_header(uint16_t texture_index) {
+	int notex = (texture_index == RENDER_NO_TEXTURE);
+
+	if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
+		// ^-- both of these need to be checked at top level, not one with one nested
+		render_state.last_index = texture_index;
+
+		last_mode[texture_index] = render_state.cur_mode;
+
+		update_header(texture_index);
+
+		if(__builtin_expect(notex,0))
+			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+		else
+			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+	} else if (__builtin_expect(render_state.cull_dirty,0)) {
+		if(__builtin_expect(notex,0))
+			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+		else
+			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+
+		render_state.cull_dirty = 0;
+	}
+}
+
+// Sends vs[0..3] (a quad) or vs[0..2] (a triangle), already projected
+void __attribute__((noinline)) render_quad_projected(uint16_t texture_index) {
+	projected_header(texture_index);
+	pvr_prim(vs, 128);
+}
+
+void __attribute__((noinline)) render_tri_projected(uint16_t texture_index) {
+	projected_header(texture_index);
+	pvr_prim(vs, 96);
+}
+
+// The header that sending a polygon of this texture would send, without the
+// polygon: leaves the graphics chip in the state it would be in if a skipped
+// back face had been sent (see object_draw_projected()).
+void render_header_only(uint16_t texture_index) {
+	projected_header(texture_index);
 }
 
 void  __attribute__((noinline)) render_push_sprite(vec3_t pos, vec2i_t size, uint32_t lcol, uint16_t texture_index) {

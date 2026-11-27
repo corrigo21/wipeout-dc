@@ -85,15 +85,22 @@ int render_sphere_frustum(vec3_t center, float radius);
 void render_set_clip_free(int enabled);
 
 // Debug: when set, the split screen drawing does not use the optimizations
-// (view culling, shared track vertices, back faces rejected by the CPU), to
-// compare the images with the optimized ones. See race_update().
+// (view culling, shared track vertices, objects drawn with projected
+// vertices), to compare the images with the optimized ones. See race_update().
 void render_set_classic_path(int enabled);
 int render_classic_path(void);
 
-// Back faces rejected by the CPU (see object_draw): margin for the current
-// viewport, in clip space. A face is rejected when det[x y w] of its vertices
-// is above this value times w0 * w1 * w2.
-float render_back_face_threshold(void);
+// Split screen, objects completely in front of the near plane (see
+// object_draw_projected() in object.c): vertices clipped and projected once
+// each, polygons sent already projected. A single sided polygon is only
+// skipped as a back face when its screen area (the parallelogram) is below
+// -BACK_FACE_MARGIN square pixels: faces seen almost edge-on are left to the
+// graphics chip.
+#define BACK_FACE_MARGIN 0.01f
+void render_project_vertices(vector_t *v, uint8_t *codes, int count);
+void render_quad_projected(uint16_t texture_index);
+void render_tri_projected(uint16_t texture_index);
+void render_header_only(uint16_t texture_index);
 
 // Track faces that share their vertices: each vertex is transformed once per
 // view. render_track_init() is called when the track is loaded,

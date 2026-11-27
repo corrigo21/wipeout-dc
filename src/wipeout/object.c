@@ -698,62 +698,206 @@ static void (*trifunc)(uint16_t texture_index, float *w);
 int xform_all_verts(vector_t *output, vector_t *input, int c);
 
 // -----------------------------------------------------------------------------
-// Back faces rejected by the CPU (split screen, optimized path only).
-// A single sided polygon (PRM_SINGLE_SIDED) that faces away from the camera is
-// sent with a "cull CCW" header and thrown away by the PowerVR. Throwing it
-// away here instead avoids copying, clipping, projecting and sending it.
-// With the transformed vertices (x, y, w) and w > 0, the screen area of a
-// triangle is a = -half_width * half_height * D / (w0 * w1 * w2), with
-// D = det[x y w] of its 3 vertices; the PowerVR rejects a < 0, so D > 0.
-// A small margin (render_back_face_threshold) leaves the faces seen almost
-// edge-on to the PowerVR. Only done for objects completely in front of the
-// near plane (they use the _noclip functions), so that the polygons that are
-// still sent get exactly the same headers: the image does not change.
+// Split screen, optimized path, objects completely in front of the near plane
+// (the objects that use the _noclip functions). Each vertex is clipped and
+// projected once (render_project_vertices) instead of once for each polygon
+// that uses it (3.5 polygons per vertex on average). Then, for each polygon:
+//  - outside of the view: skipped, as render_*_noxform_noclip() would do;
+//  - triangle: blend mode set from the alpha of its first vertex, as
+//    render_tri_noxform_noclip() does (the following quads keep it);
+//  - single sided (PRM_SINGLE_SIDED) and facing away from the camera (screen
+//    area below -BACK_FACE_MARGIN): skipped, the graphics chip would have
+//    thrown it away (it is sent with a "cull CCW" header);
+//  - otherwise sent, already projected.
+// The polygons that are sent get exactly the same headers as before. When the
+// last polygon in the view is a skipped back face, its header alone is sent,
+// so that the graphics chip ends in the same state as before: render_quad(),
+// used by the sprites, relies on it. The image does not change.
 
-// size of each primitive type, to step over a rejected one
+#define PROJECTED_MAX_VERTICES 1024
+static uint8_t vertex_codes[PROJECTED_MAX_VERTICES];
+
+// size of each primitive type, to step over a skipped one
 static const uint8_t prm_size[9] = {
 	0, sizeof(F3), sizeof(FT3), sizeof(F4), sizeof(FT4), sizeof(G3), sizeof(GT3), sizeof(G4), sizeof(GT4)
 };
 
-static inline float det_xyw(const vector_t *a, const vector_t *b, const vector_t *c) {
-	return a->x * (b->y * c->w - b->w * c->y)
-	     - a->y * (b->x * c->w - b->w * c->x)
-	     + a->w * (b->x * c->y - b->y * c->x);
+static inline void set_position(pvr_vertex_t *d, const vector_t *s) {
+	d->x = s->x;
+	d->y = s->y;
+	d->z = s->z;
 }
 
-// 1 when the triangle (a, b, c) certainly faces away from the camera
-static inline int tri_faces_away(const vector_t *a, const vector_t *b, const vector_t *c, float threshold) {
-	if (a->w <= 0.0f || b->w <= 0.0f || c->w <= 0.0f) {
-		return 0;
-	}
-	return det_xyw(a, b, c) > threshold * (a->w * b->w * c->w);
-}
+static void object_draw_projected(Object *object, mat4_t *mat) {
+	const vector_t *vertex = object->xform; // once projected: x, y on screen, z = 1/w
+	const uint8_t *codes = vertex_codes;
+	Prm poly = {.primitive = object->primitives};
+	pvr_vertex_t *vs = vars.evs;
+	bool final_cull = render_state.cull_en;
+	int skipped_last = 0; // the last polygon in the view was a skipped back face
+	uint16_t skipped_texture = 0;
 
-static inline int prm_faces_away(Prm poly, int16_t type, const vector_t *v, float threshold) {
-	const int16_t *c = poly.sptr + 2; // coords come right after type and flag
-	if (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4) {
-		// a quad is a strip of 2 triangles, (0, 1, 2) and (2, 1, 3)
-		return tri_faces_away(&v[c[0]], &v[c[1]], &v[c[2]], threshold) &&
-		       tri_faces_away(&v[c[2]], &v[c[1]], &v[c[3]], threshold);
+	render_project_vertices(object->xform, vertex_codes, object->vertices_len);
+
+	for (int i = 0; i < object->primitives_len; i++) {
+		const int16_t type = poly.primitive->type;
+
+		if (type < PRM_TYPE_F3 || type > PRM_TYPE_GT4) {
+			final_cull = true;
+			if (type != PRM_TYPE_TSPR && type != PRM_TYPE_BSPR) {
+				break; // as in object_draw(): an unknown type ends the object
+			}
+			emplace_ssp(poly.ptr, mat, object->vertices);
+			poly.spr += 1;
+			continue;
+		}
+
+		const int16_t *c = poly.sptr + 2; // vertex indices come right after type and flag
+		const int quad = (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4);
+		const bool single = flags_is(poly.primitive->flag, PRM_SINGLE_SIDED);
+		final_cull = single;
+
+		// outside of one side of the view
+		uint8_t inside = codes[c[0]] | codes[c[1]] | codes[c[2]];
+		if (quad) {
+			inside |= codes[c[3]];
+		}
+		if (inside != 0x1f) {
+			poly.ptr += prm_size[type];
+			continue;
+		}
+
+		uint16_t texture;
+		uint32_t argb0; // color of the first vertex
+		switch (type) {
+		case PRM_TYPE_F3:  texture = RENDER_NO_TEXTURE; argb0 = poly.f3->color; break;
+		case PRM_TYPE_FT3: texture = poly.ft3->texture; argb0 = poly.ft3->color; break;
+		case PRM_TYPE_F4:  texture = RENDER_NO_TEXTURE; argb0 = poly.f4->color; break;
+		case PRM_TYPE_FT4: texture = poly.ft4->texture; argb0 = poly.ft4->color; break;
+		case PRM_TYPE_G3:  texture = RENDER_NO_TEXTURE; argb0 = poly.g3->color[0]; break;
+		case PRM_TYPE_GT3: texture = poly.gt3->texture; argb0 = poly.gt3->color[0]; break;
+		case PRM_TYPE_G4:  texture = RENDER_NO_TEXTURE; argb0 = poly.g4->color[0]; break;
+		default:           texture = poly.gt4->texture; argb0 = poly.gt4->color[0]; break;
+		}
+
+		if (!quad) {
+			// as render_tri_noxform_noclip()
+			if ((argb0 & 0xff000000) < 0xff000000) {
+				if ((argb0 & 0xff000000) != 0x60000000)
+					render_set_blend_mode(RENDER_BLEND_BRIGHTBRIGHT);
+				else
+					render_set_blend_mode(RENDER_BLEND_NORMAL);
+			} else {
+				render_set_blend_mode(RENDER_BLEND_NORMAL);
+			}
+		}
+
+		if (single) {
+			// screen area of the triangle (0, 1, 2); a quad is a strip of
+			// 2 triangles, (0, 1, 2) and (2, 1, 3): both must face away
+			const vector_t *p0 = &vertex[c[0]];
+			const vector_t *p1 = &vertex[c[1]];
+			const vector_t *p2 = &vertex[c[2]];
+			int away = (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y) < -BACK_FACE_MARGIN;
+			if (away && quad) {
+				const vector_t *p3 = &vertex[c[3]];
+				away = (p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y) < -BACK_FACE_MARGIN;
+			}
+			if (away) {
+				skipped_last = 1;
+				skipped_texture = texture;
+				poly.ptr += prm_size[type];
+				continue;
+			}
+		}
+
+		render_set_cull_backface(single);
+
+		// the same vertex attributes as in object_draw()
+		set_position(&vs[0], &vertex[c[0]]);
+		set_position(&vs[1], &vertex[c[1]]);
+		set_position(&vs[2], &vertex[c[2]]);
+		if (quad) {
+			set_position(&vs[3], &vertex[c[3]]);
+			vs[2].flags = PVR_CMD_VERTEX;
+			vs[3].flags = PVR_CMD_VERTEX_EOL;
+		} else {
+			vs[2].flags = PVR_CMD_VERTEX_EOL;
+		}
+
+		switch (type) {
+		case PRM_TYPE_GT3:
+			for (int k = 0; k < 3; k++) {
+				vs[k].u = poly.gt3->u[k];
+				vs[k].v = poly.gt3->v[k];
+				vs[k].argb = poly.gt3->color[k];
+			}
+			vs[0].oargb = (poly.gt3->pad1 == 1000 ? poly.gt3->color[0] : 1);
+			break;
+		case PRM_TYPE_GT4:
+			for (int k = 0; k < 4; k++) {
+				vs[k].u = poly.gt4->u[k];
+				vs[k].v = poly.gt4->v[k];
+				vs[k].argb = poly.gt4->color[k];
+			}
+			vs[0].oargb = 1;
+			break;
+		case PRM_TYPE_FT3:
+			for (int k = 0; k < 3; k++) {
+				vs[k].u = poly.ft3->u[k];
+				vs[k].v = poly.ft3->v[k];
+				vs[k].argb = poly.ft3->color;
+			}
+			vs[0].oargb = (poly.ft3->pad1 == 1000 ? poly.ft3->color : 0);
+			break;
+		case PRM_TYPE_FT4:
+			for (int k = 0; k < 4; k++) {
+				vs[k].u = poly.ft4->u[k];
+				vs[k].v = poly.ft4->v[k];
+				vs[k].argb = poly.ft4->color;
+			}
+			vs[0].oargb = 0;
+			break;
+		case PRM_TYPE_G3:
+			for (int k = 0; k < 3; k++) {
+				vs[k].argb = poly.g3->color[k];
+			}
+			vs[0].oargb = 1;
+			break;
+		case PRM_TYPE_G4:
+			for (int k = 0; k < 4; k++) {
+				vs[k].argb = poly.g4->color[k];
+			}
+			vs[0].oargb = 1;
+			break;
+		case PRM_TYPE_F3:
+			for (int k = 0; k < 3; k++) {
+				vs[k].argb = poly.f3->color;
+			}
+			vs[0].oargb = 0;
+			break;
+		default: // PRM_TYPE_F4
+			for (int k = 0; k < 4; k++) {
+				vs[k].argb = poly.f4->color;
+			}
+			vs[0].oargb = 0;
+			break;
+		}
+
+		if (quad) {
+			render_quad_projected(texture);
+		} else {
+			render_tri_projected(texture);
+		}
+		skipped_last = 0;
+		poly.ptr += prm_size[type];
 	}
-	if (!tri_faces_away(&v[c[0]], &v[c[1]], &v[c[2]], threshold)) {
-		return 0;
+
+	if (skipped_last) {
+		render_set_cull_backface(true);
+		render_header_only(skipped_texture);
 	}
-	// render_tri_noxform_noclip() sets the blend mode from the alpha of the
-	// first vertex, and the following quads keep it: only reject the triangle
-	// when that blend mode would not change.
-	uint32_t argb;
-	switch (type) {
-	case PRM_TYPE_F3:  argb = poly.f3->color; break;
-	case PRM_TYPE_FT3: argb = poly.ft3->color; break;
-	case PRM_TYPE_G3:  argb = poly.g3->color[0]; break;
-	default:           argb = poly.gt3->color[0]; break;
-	}
-	render_blend_mode_t mode = RENDER_BLEND_NORMAL;
-	if ((argb & 0xff000000) < 0xff000000 && (argb & 0xff000000) != 0x60000000) {
-		mode = RENDER_BLEND_BRIGHTBRIGHT;
-	}
-	return mode == render_state.blend_mode;
+	render_set_cull_backface(final_cull);
 }
 
 void object_draw(Object *object, mat4_t *mat) {
@@ -767,6 +911,11 @@ void object_draw(Object *object, mat4_t *mat) {
 
 	render_set_model_mat(mat);
 	int wtest = xform_all_verts(object->xform, object->vertices, object->vertices_len);
+	if (wtest && g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
+		// split screen: vertices projected once each (see object_draw_projected)
+		object_draw_projected(object, mat);
+		return;
+	}
 	if (wtest) {
 		quadfunc = render_quad_noxform_noclip;
 		trifunc = render_tri_noxform_noclip;
@@ -775,10 +924,6 @@ void object_draw(Object *object, mat4_t *mat) {
 		trifunc = render_tri_noxform;
 	}
 
-	// back faces rejected here (see prm_faces_away), split screen only
-	const int reject_back = wtest && g.num_players > 1 && !render_classic_path();
-	const float back_threshold = reject_back ? render_back_face_threshold() : 0.0f;
-
 	for (int i = 0; i < primitives_len; i++) {
 		int coord0;
 		int coord1;
@@ -786,12 +931,6 @@ void object_draw(Object *object, mat4_t *mat) {
 		int coord3;
 		uint32_t argb;
 		int16_t type = poly.primitive->type;
-
-		if (reject_back && type && type < 9 && flags_is(poly.primitive->flag, PRM_SINGLE_SIDED) &&
-		    prm_faces_away(poly, type, vertex, back_threshold)) {
-			poly.ptr += prm_size[type];
-			continue;
-		}
 
 		if (type && type < 9) {
 			if (flags_is(poly.primitive->flag, PRM_SINGLE_SIDED)) {
