@@ -235,6 +235,7 @@ typedef struct {
 
 	// Human players. human_pilot[0] is always the same as pilot.
 	int players_chosen; // number of players chosen in the menus
+	int chosen_pilot[MAX_HUMAN_PLAYERS]; // ship chosen by each of them (see race_start())
 	int num_players;
 	int human_pilot[MAX_HUMAN_PLAYERS];
 	bool is_attract_mode;
@@ -328,6 +329,26 @@ static inline droid_t *droid_of_player(int player) {
 // normal distance), lower them for more speed, raise them for a farther view.
 #define SPLIT_DRAW_DIST_2_PLAYERS 0.85f
 #define SPLIT_DRAW_DIST_3_4_PLAYERS 0.70f
+
+// Split screen layout, for the race and for the choice of the ships in the
+// menus (each player chooses in the part of the screen of the race). Every
+// viewport is aligned on 32 pixels tiles (the hardware clips on tiles), with a
+// black band between the top and the bottom ones: 2 players: two strips of
+// 640x224, 3 or 4 players: four quarters of 320x224.
+static inline void split_viewport_rect(int num_players, int player, int *x, int *y, int *w, int *h) {
+	if (num_players == 2) {
+		*x = 0;
+		*y = (player == 0) ? 0 : 256;
+		*w = 640;
+		*h = 224;
+	}
+	else {
+		*x = (player & 1) ? 320 : 0;
+		*y = (player & 2) ? 256 : 0;
+		*w = 320;
+		*h = 224;
+	}
+}
 
 // Number of track sections within which other ships are drawn
 #define SHIP_VISIBLE_SECTIONS 20

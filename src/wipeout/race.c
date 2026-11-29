@@ -115,22 +115,9 @@ extern int sprites_to_draw;
 void draw_all_sprites(void);
 extern void ShakeScreen(void);
 
-// Split screen layout. Every viewport is aligned on 32 pixels tiles (the
-// hardware clips on tiles), with a black band between viewports:
-// 2 players: two strips of 640x224, 4 players: four quarters of 320x224.
+// Split screen layout (see split_viewport_rect())
 static void race_viewport_rect(int player, int *x, int *y, int *w, int *h) {
-	if (g.num_players == 2) {
-		*x = 0;
-		*y = (player == 0) ? 0 : 256;
-		*w = 640;
-		*h = 224;
-	}
-	else {
-		*x = (player & 1) ? 320 : 0;
-		*y = (player & 2) ? 256 : 0;
-		*w = 320;
-		*h = 224;
-	}
+	split_viewport_rect(g.num_players, player, x, y, w, h);
 }
 
 #if RENDER_STATS
@@ -368,6 +355,19 @@ void race_update(void) {
 	}
 }
 
+// Is this pilot valid and not taken yet by a human player?
+static bool race_pilot_is_free(int pilot) {
+	if (pilot < 0 || pilot >= NUM_PILOTS) {
+		return false;
+	}
+	for (int p = 0; p < g.num_players; p++) {
+		if (g.human_pilot[p] == pilot) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void race_start(void) {
 	race_debug_capture_reset();
 
@@ -390,8 +390,18 @@ void race_start(void) {
 		if (g.race_type != RACE_TYPE_SINGLE && !MULTIPLAYER_TEST) {
 			wanted = 1;
 		}
-		for (int k = 1; k < NUM_PILOTS && g.num_players < wanted; k++) {
-			g.human_pilot[g.num_players++] = (g.pilot + k) % NUM_PILOTS;
+		// The other players chose their ship in the menus (see page_ships_init()).
+		// Test builds, without these choices: the pilots after the one of player 1.
+		int next = g.pilot;
+		while (g.num_players < wanted) {
+			int pilot = (g.num_players < g.players_chosen) ? g.chosen_pilot[g.num_players] : -1;
+			if (!race_pilot_is_free(pilot)) {
+				do {
+					next = (next + 1) % NUM_PILOTS;
+				} while (!race_pilot_is_free(next));
+				pilot = next;
+			}
+			g.human_pilot[g.num_players++] = pilot;
 		}
 	}
 

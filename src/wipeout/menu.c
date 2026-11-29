@@ -81,6 +81,11 @@ void menu_update(menu_t *menu) {
 	error_if(menu->index < 0, "Attempt to update menu without a page");
 	menu_page_t *page = &menu->pages[menu->index];
 
+	if (flags_is(page->layout_flags, MENU_OWN_INPUT)) {
+		page->draw_func(menu, 0);
+		return;
+	}
+
 	// Handle menu entry selecting
 	int last_index = page->index;
 	int selected_data = 0;

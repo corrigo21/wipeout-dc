@@ -20,6 +20,7 @@ static void page_race_type_init(menu_t *menu);
 static void page_team_init(menu_t *menu);
 static void page_players_init(menu_t *menu);
 static void page_pilot_init(menu_t *menu);
+static void page_ships_init(menu_t *menu);
 static void page_circut_init(menu_t *menu);
 static void page_options_controls_init(menu_t *menu);
 static void page_options_video_init(menu_t *menu, int index);
@@ -701,7 +702,13 @@ static void page_race_type_init(menu_t *menu) {
 
 static void button_players_select(menu_t *menu, int data) {
 	g.players_chosen = data;
-	page_team_init(menu);
+	// Several players: all of them choose a ship. One: team, then pilot.
+	if (data > 1) {
+		page_ships_init(menu);
+	}
+	else {
+		page_team_init(menu);
+	}
 }
 
 static void page_players_draw(menu_t *menu, int data) {
@@ -804,6 +811,200 @@ static void page_pilot_init(menu_t *menu) {
 	page->items_anchor = UI_POS_BOTTOM | UI_POS_CENTER;
 	for (int i = 0; i < len(def.teams[g.team].pilots); i++) {
 		menu_page_add_button(page, def.teams[g.team].pilots[i], def.pilots[def.teams[g.team].pilots[i]].name, button_pilot_select);
+	}
+}
+
+
+
+// -----------------------------------------------------------------------------
+// Ships, several players
+
+// All the players choose a ship (a pilot) at the same time, each one in their
+// part of the screen in the race (see split_viewport_rect()). LEFT / RIGHT:
+// the other ships, skipping the ones the other players are ready with. A or
+// START: ready. B: not ready anymore (player 1 not ready: back to the number
+// of players). Once all of them are ready, player 1 presses A or START again:
+// on to the circuits.
+
+// The ship turns in each view, seen from above at this angle (radians), at
+// this distance in a quarter of the screen (twice as far in the strips of 2
+// players: same size), its center above the middle of the view (tangent of
+// the angle in a quarter: 0.167 is 24 pixels, see ship_choice_draw_model()).
+#define SHIPS_VIEW_ANGLE 0.35f
+#define SHIPS_MODEL_DIST 800.0f
+#define SHIPS_MODEL_UP 0.167f
+
+static int ship_choice[MAX_HUMAN_PLAYERS]; // ship (pilot) shown to each player
+static bool ship_ready[MAX_HUMAN_PLAYERS];
+static bool ship_choice_set;
+
+static char *ship_player_names[MAX_HUMAN_PLAYERS] = {"PLAYER 1", "PLAYER 2", "PLAYER 3", "PLAYER 4"};
+
+// Is it the ship another player is ready with?
+static bool ship_taken(int pilot, int player) {
+	for (int p = 0; p < g.players_chosen; p++) {
+		if (p != player && ship_ready[p] && ship_choice[p] == pilot) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool ships_all_ready(void) {
+	for (int p = 0; p < g.players_chosen; p++) {
+		if (!ship_ready[p]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Next ship in this direction (-1 or 1) that is not taken
+static int ship_next(int pilot, int dir, int player) {
+	for (int i = 0; i < NUM_PILOTS; i++) {
+		pilot = (pilot + dir + NUM_PILOTS) % NUM_PILOTS;
+		if (!ship_taken(pilot, player)) {
+			break;
+		}
+	}
+	return pilot;
+}
+
+// The ship of a view of w pixels wide (320 or 640, 224 high): the camera looks
+// down at it, by SHIPS_VIEW_ANGLE plus the angle that puts it above the middle.
+// In the strips, the vertical scale is twice the one of the quarters (the view
+// keeps the horizontal field of view, see render_set_viewport()): twice as far
+// and half the tangent give the same size and the same place.
+static void ship_choice_draw_model(Object *model, int w, float rotation) {
+	float f = w / 320.0f;
+	float dist = SHIPS_MODEL_DIST * f;
+	float pitch = SHIPS_VIEW_ANGLE + atanf(SHIPS_MODEL_UP / f);
+	render_set_view(vec3(0, 0, 0), vec3(pitch, -F_PI, -F_PI));
+
+	mat4_t __attribute__((aligned(32))) mat;
+	memset(&mat.cols, 0, 64);
+	mat.cols[0][0] = mat.cols[1][1] = mat.cols[2][2] = mat.cols[3][3] = 1.0f;
+	mat4_set_translation(&mat, vec3(0, -dist * sinf(SHIPS_VIEW_ANGLE), -dist * cosf(SHIPS_VIEW_ANGLE)));
+	mat4_set_yaw_pitch_roll(&mat, vec3(0, rotation, F_PI));
+	object_draw(model, &mat);
+}
+
+static void page_ships_input(menu_t *menu) {
+	bool all_ready = ships_all_ready(); // before the buttons of this frame
+	bool go = false;
+	bool back = false;
+
+	for (int p = 0; p < g.players_chosen; p++) {
+		input_set_current_player(p);
+		if (input_pressed(A_MENU_SELECT) || input_pressed(A_MENU_START)) {
+			if (!ship_ready[p] && !ship_taken(ship_choice[p], p)) {
+				ship_ready[p] = true;
+				sfx_play(SFX_MENU_SELECT);
+				vibration_play(p, VIBRATION_BUMP); // which controller is it
+			}
+			else if (p == 0 && ship_ready[p] && all_ready) {
+				go = true;
+			}
+		}
+		else if (input_pressed(A_MENU_BACK)) {
+			if (ship_ready[p]) {
+				ship_ready[p] = false;
+				sfx_play(SFX_MENU_SELECT);
+			}
+			else if (p == 0) {
+				back = true;
+			}
+		}
+		else if (!ship_ready[p] && (input_pressed(A_MENU_LEFT) || input_pressed(A_MENU_RIGHT))) {
+			ship_choice[p] = ship_next(ship_choice[p], input_pressed(A_MENU_LEFT) ? -1 : 1, p);
+			sfx_play(SFX_MENU_MOVE);
+		}
+	}
+	input_set_current_player(0);
+
+	if (go) {
+		g.pilot = ship_choice[0];
+		g.team = def.pilots[g.pilot].team;
+		for (int p = 0; p < MAX_HUMAN_PLAYERS; p++) {
+			g.chosen_pilot[p] = ship_choice[p];
+		}
+		sfx_play(SFX_MENU_SELECT);
+		page_circut_init(menu);
+	}
+	else if (back) {
+		sfx_play(SFX_MENU_SELECT);
+		menu_pop(menu);
+	}
+}
+
+static void page_ships_draw(menu_t *menu, int data) {
+	menu_page_t *page = &menu->pages[menu->index];
+	bool all_ready = ships_all_ready();
+	int saved_ui_scale = ui_get_scale();
+	ui_set_scale(1); // as the race HUD in the viewports
+	ui_pos_t top = UI_POS_TOP | UI_POS_CENTER;
+
+	for (int p = 0; p < g.players_chosen; p++) {
+		int x, y, w, h;
+		split_viewport_rect(g.players_chosen, p, &x, &y, &w, &h);
+		render_set_viewport(x, y, w, h);
+
+		render_set_view_2d();
+		render_push_2d(vec2i(0, 0), render_size(), rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
+
+		int pilot = ship_choice[p];
+		ship_choice_draw_model(g.ships[pilot].model, w, 0.333f * system_cycle_time());
+
+		render_set_view_2d();
+		ui_draw_text_centered(ship_player_names[p], ui_scaled_pos(top, vec2i(0, 10)), UI_SIZE_12, UI_COLOR_ACCENT);
+		ui_draw_text_centered(def.teams[def.pilots[pilot].team].name, ui_scaled_pos(top, vec2i(0, 156)), UI_SIZE_8, UI_COLOR_DEFAULT);
+		ui_draw_text_centered(def.pilots[pilot].name, ui_scaled_pos(top, vec2i(0, 168)), UI_SIZE_12, UI_COLOR_DEFAULT);
+
+		// One mark per ship, grouped by team: this one, the free ones, the taken ones
+		for (int i = 0; i < NUM_PILOTS; i++) {
+			rgba_t color = (i == pilot) ? UI_COLOR_ACCENT : ship_taken(i, p) ? rgba(60, 60, 60, 255) : rgba(160, 160, 160, 255);
+			render_push_2d(vec2i(w / 2 - 54 + i * 12 + (i / 2) * 6, 188), vec2i(6, 6), color, RENDER_NO_TEXTURE);
+		}
+
+		if (ship_ready[p]) {
+			ui_draw_text_centered("READY", ui_scaled_pos(top, vec2i(0, 200)), UI_SIZE_12, UI_COLOR_ACCENT);
+		}
+		else if (ship_taken(pilot, p)) {
+			ui_draw_text_centered("TAKEN", ui_scaled_pos(top, vec2i(0, 200)), UI_SIZE_12, blink() ? UI_COLOR_ACCENT : UI_COLOR_DEFAULT);
+		}
+	}
+
+	// Title in the band between the views, then what player 1 (the only one
+	// who can go on) has to do
+	render_set_viewport(0, 224, 640, 32);
+	render_set_view_2d();
+	if (all_ready) {
+		ui_draw_text_centered("PRESS START PLAYER 1", ui_scaled_pos(top, vec2i(0, 8)), UI_SIZE_16, blink() ? UI_COLOR_ACCENT : UI_COLOR_DEFAULT);
+	}
+	else {
+		ui_draw_text_centered(page->title, ui_scaled_pos(top, vec2i(0, 8)), UI_SIZE_16, UI_COLOR_ACCENT);
+	}
+
+	ui_set_scale(saved_ui_scale);
+	render_reset_viewport();
+	render_set_view_2d();
+
+	page_ships_input(menu);
+}
+
+static void page_ships_init(menu_t *menu) {
+	menu_page_t *page = menu_push(menu, "SELECT YOUR SHIP", page_ships_draw);
+	flags_add(page->layout_flags, MENU_OWN_INPUT);
+
+	// The ships of the previous time, or a team each the first time
+	if (!ship_choice_set) {
+		for (int p = 0; p < MAX_HUMAN_PLAYERS; p++) {
+			ship_choice[p] = def.teams[p % NUM_TEAMS].pilots[0];
+		}
+		ship_choice_set = true;
+	}
+	for (int p = 0; p < MAX_HUMAN_PLAYERS; p++) {
+		ship_ready[p] = false;
 	}
 }
 

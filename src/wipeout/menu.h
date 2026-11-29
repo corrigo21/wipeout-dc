@@ -17,7 +17,10 @@ typedef enum {
 	MENU_HORIZONTAL   = (1<<1),
 	MENU_FIXED        = (1<<2),
 	MENU_ALIGN_CENTER = (1<<3),
-	MENU_ALIGN_BLOCK  = (1<<4)
+	MENU_ALIGN_BLOCK  = (1<<4),
+	// The draw function draws the whole page and reads the controllers itself
+	// (of several players, see page_ships_draw()): menu_update() only calls it
+	MENU_OWN_INPUT    = (1<<5)
 } menu_page_layout_t;
 
 typedef struct menu_t menu_t;
@@ -61,5 +64,8 @@ void menu_pop(menu_t *menu);
 void menu_page_add_button(menu_page_t *page, int data, char *text, void(*select_func)(menu_t *, int));
 void menu_page_add_toggle(menu_page_t *page, int data, char *text, const char **options, int len, void(*select_func)(menu_t *, int));
 void menu_update(menu_t *menu);
+
+// true or false 15 times per second, for the blinking of the selected items
+bool blink(void);
 
 #endif
