@@ -5,6 +5,7 @@
 #include "track.h"
 #include "ship.h"
 #include "weapon.h"
+#include "../vibration.h"
 #include "object.h"
 #include "game.h"
 #include "image.h"
@@ -360,6 +361,7 @@ void weapon_update_mine(weapon_t *self) {
 			if (ship->player_index >= 0) {
 				ship->velocity = vec3_sub(ship->velocity, vec3_mulf(ship->velocity, 0.125));
 				SetShake(20);
+				vibration_play(ship->player_index, VIBRATION_EXPLOSION);
 			}
 			else {
 				ship->speed = ship->speed * 0.125;
@@ -410,6 +412,7 @@ void weapon_update_missile(weapon_t *self) {
 				ship->angular_velocity.z += rand_float(-0.1, 0.1);
 				ship->turn_rate_from_hit = rand_float(-0.1, 0.1);
 				SetShake(20);
+				vibration_play(ship->player_index, VIBRATION_EXPLOSION);
 			}
 			else {
 				ship->speed = ship->speed * 0.03125;
@@ -458,6 +461,7 @@ void weapon_update_rocket(weapon_t *self) {
 				ship->angular_velocity.z += rand_float(-0.1, 0.1);;
 				ship->turn_rate_from_hit = rand_float(-0.1, 0.1);;
 				SetShake(20);
+				vibration_play(ship->player_index, VIBRATION_EXPLOSION);
 			}
 			else {
 				ship->speed = ship->speed * 0.03125;
@@ -507,6 +511,7 @@ void weapon_update_ebolt(weapon_t *self) {
 		if (flags_not(ship->flags, SHIP_SHIELDED)) {
 			flags_add(ship->flags, SHIP_ELECTROED);
 			ship->ebolt_timer = WEAPON_EBOLT_DURATION;
+			vibration_play(ship->player_index, VIBRATION_EXPLOSION);
 		}
 	}
 }
@@ -589,6 +594,7 @@ void weapon_fire_turbo(ship_t *ship) {
 	if (ship->player_index >= 0) {
 		sfx_t *sfx = sfx_play(SFX_MISSILE_FIRE);
 		sfx->pitch = 0.25;
+		vibration_play(ship->player_index, VIBRATION_TURBO);
 	}
 }
 

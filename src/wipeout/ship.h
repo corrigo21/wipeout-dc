@@ -166,6 +166,9 @@ void ship_reset_exhaust_plume(ship_t *self);
 void ship_draw(ship_t *self, int psec);
 void ship_draw_shadow(ship_t *self, int psec);
 void ship_update(ship_t *self);
+// Ship of a player touching the ground: true for the first contact after a
+// jump (see ship.c), to make the landing felt in the controller
+bool ship_landing_impact(ship_t *self);
 void ship_collide_with_track(ship_t *self, track_face_t *face);
 void ship_collide_with_ship(ship_t *self, ship_t *other);
 

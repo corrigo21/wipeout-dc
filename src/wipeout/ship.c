@@ -11,11 +11,24 @@
 #include "image.h"
 #include "object.h"
 #include "ship.h"
+#include "../vibration.h"
 #include "ship_ai.h"
 #include "ship_player.h"
 #include "game.h"
 #include "race.h"
 #include "sfx.h"
+
+// Landing after a jump: the first contact with the ground after at least
+// LANDING_MIN_AIR_TIME seconds in the air makes the controller vibrate. The
+// game stops considering the ship as flying when it gets close to the track,
+// a little before it touches the ground: from then on, the landing is
+// "armed" for LANDING_WINDOW seconds, waiting for that contact
+// (ship_landing_impact(), called by the collision with the floor in
+// ship_player.c). Nothing while the rescue droid carries the ship.
+#define LANDING_MIN_AIR_TIME 0.4f
+#define LANDING_WINDOW 1.5f
+static float air_time[MAX_HUMAN_PLAYERS];     // time in the air so far
+static float landing_armed[MAX_HUMAN_PLAYERS]; // time left to touch the ground, 0 = not armed
 
 void ships_load(void) {
 	texture_list_t ship_textures = image_get_compressed_textures("wipeout/common/allsh.cmp");
@@ -273,6 +286,8 @@ void ship_init(ship_t *self, section_t *section, int pilot, int inv_start_rank) 
 	for (int p = 0; p < g.num_players; p++) {
 		if (g.human_pilot[p] == pilot) {
 			self->player_index = p;
+			air_time[p] = 0;
+			landing_armed[p] = 0;
 		}
 	}
 
@@ -520,6 +535,44 @@ void ship_draw_shadow(ship_t *self, int psec) {
 	render_tri(self->shadow_texture);
 }
 
+
+// Landing after a jump (see air_time), once per frame after the update of the
+// ship of a player
+static void ship_landing_check(ship_t *self) {
+	int p = self->player_index;
+	if (flags_is(self->flags, SHIP_IN_RESCUE)) {
+		air_time[p] = 0;
+		landing_armed[p] = 0;
+	}
+	else if (flags_is(self->flags, SHIP_FLYING)) {
+		air_time[p] += system_tick();
+		landing_armed[p] = 0;
+	}
+	else {
+		if (air_time[p] >= LANDING_MIN_AIR_TIME) {
+			landing_armed[p] = LANDING_WINDOW; // now wait for the ground
+		}
+		else if (landing_armed[p] > 0) {
+			landing_armed[p] -= system_tick(); // no contact in time: forget it
+		}
+		air_time[p] = 0;
+	}
+}
+
+bool ship_landing_impact(ship_t *self) {
+	int p = self->player_index;
+	if (p < 0) {
+		return false;
+	}
+	// the flight can end in this very frame (air_time not reset yet)
+	bool landing = landing_armed[p] > 0 || (air_time[p] >= LANDING_MIN_AIR_TIME && flags_not(self->flags, SHIP_FLYING));
+	if (landing) {
+		landing_armed[p] = 0;
+		air_time[p] = 0;
+	}
+	return landing;
+}
+
 void ship_update(ship_t *self) {
 	// Set Unit vectors of this ship
 	float sx = sinf(self->angle.x);
@@ -611,6 +664,10 @@ void ship_update(ship_t *self) {
 	input_set_current_player(self->player_index >= 0 ? self->player_index : 0);
 	(self->update_func)(self);
 	input_set_current_player(0);
+
+	if (self->player_index >= 0) {
+		ship_landing_check(self);
+	}
 
 	// Animate the exhaust plume
 
@@ -768,6 +825,7 @@ void ship_resolve_wing_collision(ship_t *self, track_face_t *face, float directi
 	if (self->last_impact_time > 0.2f) {
 		self->last_impact_time = 0.0f;
 		sfx_play_at(SFX_IMPACT, wing_pos, vec3(0.0f, 0.0f, 0.0f), 1.0f);
+		vibration_play(self->player_index, VIBRATION_BUMP);
 	}
 }
 
@@ -790,6 +848,7 @@ void ship_resolve_nose_collision(ship_t *self, track_face_t *face, float directi
 	if (self->last_impact_time > 0.2f) {
 		self->last_impact_time = 0.0f;
 		sfx_play_at(SFX_IMPACT, ship_nose(self), vec3(0.0f, 0.0f, 0.0f), 1.0f);
+		vibration_play(self->player_index, VIBRATION_CRASH);
 	}
 }
 
@@ -1156,6 +1215,8 @@ void ship_collide_with_ship(ship_t *self, ship_t *other) {
 		self->last_impact_time = 0;
 		vec3_t sound_pos = vec3_mulf(vec3_add(self->position, other->position), 0.5f);
 		sfx_play_at(SFX_CRUNCH, sound_pos, vec3(0.0f, 0.0f, 0.0f), 1.0f);
+		vibration_play(self->player_index, VIBRATION_CRASH);
+		vibration_play(other->player_index, VIBRATION_CRASH);
 	}
 	flags_add(self->flags, SHIP_COLL);
 	flags_add(other->flags, SHIP_COLL);

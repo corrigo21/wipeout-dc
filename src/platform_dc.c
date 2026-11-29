@@ -4,6 +4,7 @@
 #include "utils.h"
 #include "mem.h"
 #include "types.h"
+#include "vibration.h"
 
 #include "wipeout/game.h"
 
@@ -148,6 +149,8 @@ void platform_pump_events()
 
 		pump_controller(player, state);
 	}
+
+	vibration_update();
 }
 
 static float Sys_FloatTime(void) {

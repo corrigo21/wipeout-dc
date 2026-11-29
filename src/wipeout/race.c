@@ -21,6 +21,7 @@
 #include "particle.h"
 #include "menu.h"
 #include "ship_ai.h"
+#include "../vibration.h"
 
 // While there are no menus to choose the number of players, every extra
 // controller plugged in takes over one more ship (up to MULTIPLAYER_MAX_PLAYERS).
@@ -489,6 +490,7 @@ void race_player_finished(int player) {
 }
 
 void race_end(void) {
+	vibration_stop_all();
 	race_release_control();
 
 	// Several players: one results table for everybody, no highscores
@@ -587,6 +589,7 @@ void race_release_control(void) {
 }
 
 void race_pause(void) {
+	vibration_stop_all();
 	sfx_pause();
 	is_paused = true;
 }

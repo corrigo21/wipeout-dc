@@ -9,6 +9,7 @@
 #include "object.h"
 #include "track.h"
 #include "ship.h"
+#include "../vibration.h"
 #include "weapon.h"
 #include "hud.h"
 #include "droid.h"
@@ -233,6 +234,7 @@ void ship_player_update_race(ship_t *self) {
 			if (flags_is(self->flags, SHIP_VIEW_INTERNAL)) {
 				SetShake(2);
 			}
+			vibration_play(self->player_index, VIBRATION_ELECTRO);
 			self->angular_velocity.y += rand_float(-0.5f, 0.5f);
 
 			if (rand_int(0, 10) == 0) { // approx once per second
@@ -370,6 +372,7 @@ void ship_player_update_race(ship_t *self) {
 		if (flags_not(self->flags, SHIP_SPECIALED) && flags_is(face->flags, FACE_BOOST)) {
 			vec3_t track_direction = vec3_sub(self->section->next->center, self->section->center);
 			self->velocity = vec3_add(self->velocity, vec3_mulf(track_direction, 30.0f * system_tick()));
+			vibration_play(self->player_index, VIBRATION_TURBO);
 		}
 
 		vec3_t face_point = vec3(face->tris[0].vertices[0].x, face->tris[0].vertices[0].y, face->tris[0].vertices[0].z);
@@ -377,9 +380,14 @@ void ship_player_update_race(ship_t *self) {
 
 		// Collision with floor
 		if (height <= 0.0f) {
+			// first contact after a jump: the landing, stronger than a bump
+			if (ship_landing_impact(self)) {
+				vibration_play(self->player_index, VIBRATION_LANDING);
+			}
 			if (self->last_impact_time > 0.2f) {
 				self->last_impact_time = 0.0f;
 				sfx_play_at(SFX_IMPACT, self->position, vec3(0.0f,0.0f,0.0f), 1.0f);
+				vibration_play(self->player_index, VIBRATION_BUMP);
 			}
 			self->velocity = vec3_reflect(self->velocity, face->normal);
 			self->velocity = vec3_sub(self->velocity, vec3_mulf(self->velocity, 0.125f));
