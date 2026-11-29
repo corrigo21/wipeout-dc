@@ -124,11 +124,16 @@ static void button_music(menu_t *menu, int data) {
 	menu_page_add_button(page, 0, "RANDOM", button_music_random);
 }
 
-menu_t *pause_menu_init(void) {
+menu_t *pause_menu_init(int player) {
+	static char *player_names[MAX_HUMAN_PLAYERS] = {"PLAYER 1", "PLAYER 2", "PLAYER 3", "PLAYER 4"};
+
 	sfx_play(SFX_MENU_SELECT);
 	menu_reset(ingame_menu);
 
 	menu_page_t *page = menu_push(ingame_menu, "PAUSED", NULL);
+	if (g.num_players > 1 && player >= 0 && player < MAX_HUMAN_PLAYERS) {
+		page->subtitle = player_names[player]; // who controls this menu
+	}
 	menu_page_add_button(page, 0, "CONTINUE", button_continue);
 	menu_page_add_button(page, 0, "RESTART", button_restart);
 	menu_page_add_button(page, 0, "QUIT", button_quit);

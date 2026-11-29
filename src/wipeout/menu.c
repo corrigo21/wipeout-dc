@@ -158,9 +158,10 @@ void menu_update(menu_t *menu) {
 	else {
 		vec2i_t title_pos, items_pos;
 		if (flags_not(page->layout_flags, MENU_FIXED)) {
-			int height = 20 + page->entries_len * 12;
+			int title_height = page->subtitle ? 36 : 20; // subtitle: second line of the title
+			int height = title_height + page->entries_len * 12;
 			title_pos = vec2i(0, -height/2);
-			items_pos = vec2i(0, -height/2 + 20);
+			items_pos = vec2i(0, -height/2 + title_height);
 		}
 		else {
 			title_pos = page->title_pos;

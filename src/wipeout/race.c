@@ -39,6 +39,8 @@
 
 
 static bool is_paused = false;
+static int paused_by = 0; // player who paused the race (any player can, see race_update())
+static void race_menu_update(void);
 static bool menu_is_scroll_text = false;
 static int players_finished = 0; // bit mask, one bit per human player
 static bool debug_capture = false; // see race_update()
@@ -236,14 +238,24 @@ static void race_draw_split(void) {
 			vec2i_t size = render_size();
 			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
 		}
-		menu_update(active_menu);
+		race_menu_update();
 	}
+}
+
+// The in-race menus read the controller of player 1, except the pause menu:
+// the one of the player who paused the race (see race_update())
+static void race_menu_update(void) {
+	input_set_current_player(is_paused ? paused_by : 0);
+	menu_update(active_menu);
+	input_set_current_player(0);
 }
 
 void race_update(void) {
 	if (is_paused) {
+		// The player who paused the race controls the pause
+		input_set_current_player(paused_by);
 		if (!active_menu) {
-			active_menu = pause_menu_init();
+			active_menu = pause_menu_init(paused_by);
 		}
 		if (input_pressed(A_MENU_QUIT)) {
 			race_unpause();
@@ -261,6 +273,7 @@ void race_update(void) {
 			// back to the pause menu
 			race_debug_capture_reset();
 		}
+		input_set_current_player(0);
 	}
 	else {
 		ships_update();
@@ -294,8 +307,17 @@ void race_update(void) {
 				game_set_scene(GAME_SCENE_TITLE);
 			}
 		}
-		else if (active_menu == NULL && (input_pressed(A_MENU_START) || input_pressed(A_MENU_QUIT))) {
-			race_pause();
+		else if (active_menu == NULL) {
+			// Any player can pause the race (START)
+			for (int p = 0; p < g.num_players; p++) {
+				input_set_current_player(p);
+				if (input_pressed(A_MENU_START) || input_pressed(A_MENU_QUIT)) {
+					paused_by = p;
+					race_pause();
+					break;
+				}
+			}
+			input_set_current_player(0);
 		}
 	}
 
@@ -351,7 +373,7 @@ void race_update(void) {
 			vec2i_t size = render_size();
 			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
 		}
-		menu_update(active_menu);
+		race_menu_update();
 	}
 }
 
@@ -613,6 +635,7 @@ static void race_debug_capture_reset(void) {
 void race_unpause(void) {
 	sfx_unpause();
 	is_paused = false;
+	paused_by = 0;
 	active_menu = NULL;
 	race_debug_capture_reset();
 }
