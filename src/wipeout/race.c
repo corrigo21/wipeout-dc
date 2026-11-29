@@ -37,6 +37,10 @@
 
 #define ATTRACT_DURATION 60.0
 
+// Split screen: darkness of the background of the pause menu (0 to 255; 128
+// for the other menus and with 1 player). The menu is drawn over the counters
+// of the views: a darker background keeps it readable.
+#define SPLIT_PAUSE_DIM 208
 
 static bool is_paused = false;
 static int paused_by = 0; // player who paused the race (any player can, see race_update())
@@ -236,7 +240,7 @@ static void race_draw_split(void) {
 	if (active_menu && !debug_capture) {
 		if (!menu_is_scroll_text) {
 			vec2i_t size = render_size();
-			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, 128), RENDER_NO_TEXTURE);
+			render_push_2d(vec2i(0, 0), size, rgba(0, 0, 0, is_paused ? SPLIT_PAUSE_DIM : 128), RENDER_NO_TEXTURE);
 		}
 		race_menu_update();
 	}
