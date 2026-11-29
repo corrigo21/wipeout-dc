@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <string.h>
 
 #include "../mem.h"
@@ -434,6 +435,7 @@ save_t save = {
 	},
 
 	.analog_response = 2, // Exponent for stick turn input
+	.vibration = true,
 
 	.highscores_name = {0,0,0,0},
 	.highscores = {
@@ -522,8 +524,10 @@ void game_init(void) {
 
 	save_t *save_file = (save_t *)platform_load_userdata("save.dat", &size);
 	if (save_file) {
-		if (size == sizeof(save_t) && save_file->magic == SAVE_DATA_MAGIC)
-			memcpy(&save, save_file, sizeof(save_t));
+		// The save data of the versions before the vibration setting is shorter:
+		// the settings added since then keep their default values
+		if ((size == sizeof(save_t) || size == offsetof(save_t, vibration)) && save_file->magic == SAVE_DATA_MAGIC)
+			memcpy(&save, save_file, size);
 		else
 			printf("unexpected size/magic for save data");
 

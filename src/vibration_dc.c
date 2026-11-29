@@ -49,7 +49,7 @@ volatile vibration_stats_t vibration_stats;
 #endif
 
 void vibration_play(int player, vibration_t effect) {
-	if (player < 0 || player >= INPUT_MAX_PLAYERS || effect >= VIBRATION_NUM || g.is_attract_mode) {
+	if (player < 0 || player >= INPUT_MAX_PLAYERS || effect >= VIBRATION_NUM || g.is_attract_mode || !save.vibration) {
 		return;
 	}
 	int wanted = effect + 1;

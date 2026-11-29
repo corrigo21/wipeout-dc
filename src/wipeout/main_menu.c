@@ -3,6 +3,7 @@
 #include "../mem.h"
 #include "../platform.h"
 #include "../input.h"
+#include "../vibration.h"
 
 #include "menu.h"
 #include "main_menu.h"
@@ -281,6 +282,19 @@ static void toggle_analog_response(menu_t *menu, int data) {
 
 static const char *analog_response[] = {"LINEAR", "MODERATE", "HEAVY"};
 
+static const char *opts_off_on[] = {"OFF", "ON"};
+
+static void toggle_vibration(menu_t *menu, int data) {
+	save.vibration = data;
+	save.is_dirty = true;
+	if (data) {
+		vibration_play(0, VIBRATION_CRASH); // the player feels that it is on
+	}
+	else {
+		vibration_stop_all();
+	}
+}
+
 static void page_options_controls_init(menu_t *menu) {
 	menu_page_t *page = menu_push(menu, "CONTROLS", page_options_control_draw);
 	flags_set(page->layout_flags, MENU_VERTICAL | MENU_FIXED);
@@ -306,6 +320,7 @@ static void page_options_controls_init(menu_t *menu) {
 	menu_page_add_button(page, A_CHANGE_VIEW, "VIEW", page_options_controls_set_init);
 
 	menu_page_add_toggle(page, save.analog_response - 1, "ANALOG RESPONSE", analog_response, len(analog_response), toggle_analog_response);
+	menu_page_add_toggle(page, save.vibration, "VIBRATION", opts_off_on, len(opts_off_on), toggle_vibration);
 }
 
 static void toggle_rapier(menu_t *menu, int data) {
@@ -317,8 +332,6 @@ static void toggle_bonus(menu_t *menu, int data) {
 	save.has_bonus_circuts = data;
 	save.is_dirty = true;
 }
-
-static const char *opts_off_on[] = {"OFF", "ON"};
 
 
 

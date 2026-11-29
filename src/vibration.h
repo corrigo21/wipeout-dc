@@ -4,7 +4,8 @@
 // Controller vibration: the vibration pack ("Puru Puru Pack", "Jump Pack")
 // plugged into the controller of a player. The effects are short and fade out
 // by themselves (see vibration_dc.c). Nothing happens for a player without a
-// vibration pack, nor in attract mode.
+// vibration pack, in attract mode, or when save.vibration is off (Options >
+// Controls > Vibration).
 typedef enum {
 	// from the weakest to the strongest
 	VIBRATION_ELECTRO,    // electro bolt: one jolt every 0.1 s

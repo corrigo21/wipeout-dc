@@ -303,6 +303,10 @@ typedef struct {
 	highscores_t highscores[NUM_RACE_CLASSES][NUM_CIRCUTS][NUM_HIGHSCORE_TABS];
 
 	float analog_response;
+
+	// Added after the fields above (keep them in place): game_init() also
+	// accepts the shorter save data of the previous versions
+	bool vibration; // controller vibration pack on / off
 } save_t;
 
 
