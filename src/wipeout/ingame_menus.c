@@ -12,6 +12,7 @@
 #include "image.h"
 #include "ui.h"
 #include "race.h"
+#include "main_menu.h"
 
 static void page_race_points_init(menu_t * menu);
 static void page_championship_points_init(menu_t * menu);
@@ -309,8 +310,36 @@ menu_t *race_stats_menu_init(void) {
 // -----------------------------------------------------------------------------
 // Race results for several players
 
+// After the results: race again, choose another circuit or other ships (the
+// main menu opens on that page, see main_menu_set_start()), or quit
+enum {
+	RESULTS_NEXT_RESTART,
+	RESULTS_NEXT_CIRCUIT,
+	RESULTS_NEXT_SHIPS,
+	RESULTS_NEXT_QUIT,
+};
+
+static void button_race_results_next(menu_t *menu, int data) {
+	if (data == RESULTS_NEXT_RESTART) {
+		race_restart();
+		return;
+	}
+	main_menu_set_start(
+		data == RESULTS_NEXT_CIRCUIT ? MAIN_MENU_START_CIRCUITS :
+		data == RESULTS_NEXT_SHIPS ? MAIN_MENU_START_SHIPS :
+		MAIN_MENU_START_TITLE
+	);
+	render_state.in_race = 0;
+	sfx_music_pause();
+	game_set_scene(GAME_SCENE_MAIN_MENU);
+}
+
 static void button_race_results_continue(menu_t *menu, int data) {
-	menu_confirm(menu, "", "RESTART RACE", "RESTART", "QUIT", button_restart_or_quit);
+	menu_page_t *page = menu_push(menu, "WHAT NEXT", NULL);
+	menu_page_add_button(page, RESULTS_NEXT_RESTART, "RESTART", button_race_results_next);
+	menu_page_add_button(page, RESULTS_NEXT_CIRCUIT, "CHANGE CIRCUIT", button_race_results_next);
+	menu_page_add_button(page, RESULTS_NEXT_SHIPS, "CHANGE SHIP", button_race_results_next);
+	menu_page_add_button(page, RESULTS_NEXT_QUIT, "QUIT", button_race_results_next);
 }
 
 static void page_race_results_draw(menu_t *menu, int data) {

@@ -248,7 +248,7 @@ void weapon_follow_target(weapon_t *self) {
 ship_t *weapon_collides_with_ship(weapon_t *self) {
 	for (int i = 0; i < NUM_PILOTS; i++) {
 		ship_t *ship = &g.ships[i];
-		if (ship == self->owner) {
+		if (ship == self->owner || ship_is_absent(ship)) {
 			continue;
 		}
 

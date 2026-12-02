@@ -110,7 +110,7 @@ vec3_t ship_ai_strat_avoid_other(ship_t *self, track_face_t *face) {
 	ship_t *avoid_ship;
 
 	for (int i = 0; i < NUM_PILOTS; i++) {
-		if (i != self->pilot) {
+		if (i != self->pilot && !ship_is_absent(&g.ships[i])) {
 			int section_diff = g.ships[i].total_section_num - self->total_section_num;
 			if (min_section_num < section_diff) {
 				min_section_num = section_diff;

@@ -1025,9 +1025,10 @@ static inline __attribute__((always_inline)) int strip_pair_draw(const GT3 *t1, 
 	const vector_t *p1 = &vertex[i1];
 	const vector_t *p2 = &vertex[i2];
 	const vector_t *p3 = &vertex[i3];
+	// (render_area_sign: -1 in mirror mode, where the screen areas change sign)
 	if (single
-	    && (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y) < -BACK_FACE_MARGIN
-	    && (p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y) < -BACK_FACE_MARGIN) {
+	    && render_area_sign * ((p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y)) < -BACK_FACE_MARGIN
+	    && render_area_sign * ((p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y)) < -BACK_FACE_MARGIN) {
 		return PAIR_FACING_AWAY;
 	}
 	// when only one of them faces away, the graphics chip throws it away
@@ -1201,10 +1202,11 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 			const vector_t *p0 = &vertex[c[0]];
 			const vector_t *p1 = &vertex[c[1]];
 			const vector_t *p2 = &vertex[c[2]];
-			int away = (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y) < -BACK_FACE_MARGIN;
+			// (render_area_sign: -1 in mirror mode, where the areas change sign)
+			int away = render_area_sign * ((p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y)) < -BACK_FACE_MARGIN;
 			if (away && quad) {
 				const vector_t *p3 = &vertex[c[3]];
-				away = (p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y) < -BACK_FACE_MARGIN;
+				away = render_area_sign * ((p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y)) < -BACK_FACE_MARGIN;
 			}
 			if (away) {
 				skipped_last = 1;

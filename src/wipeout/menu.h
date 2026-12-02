@@ -20,7 +20,10 @@ typedef enum {
 	MENU_ALIGN_BLOCK  = (1<<4),
 	// The draw function draws the whole page and reads the controllers itself
 	// (of several players, see page_ships_draw()): menu_update() only calls it
-	MENU_OWN_INPUT    = (1<<5)
+	MENU_OWN_INPUT    = (1<<5),
+	// X is not "back" on this page: the draw function uses it (A_MENU_X, see
+	// page_circut_draw())
+	MENU_OWN_X        = (1<<6)
 } menu_page_layout_t;
 
 typedef struct menu_t menu_t;

@@ -48,6 +48,16 @@ static uint32_t vp_clip_bits = 0;
 static float vp_ox = 0.0f, vp_oy = 0.0f, vp_hw = 320.0f, vp_hh = 240.0f;
 static float proj_x = 1.0f, proj_f = 1.0f;
 
+// Mirror mode (see render_set_mirror): the 3D image is mirrored left to right
+// by the projection (x row negated). The winding of the polygons on screen is
+// then reversed: the graphics chip culls the other side (CW instead of CCW)
+// while a 3D view is set (mirror_now), and the 2D drawing (menus, HUD) is not
+// mirrored. render_area_sign: sign to apply to a screen area before a back
+// face test made by the processor (object.c).
+static int mirror_enabled = 0;
+static int mirror_now = 0;
+float render_area_sign = 1.0f;
+
 // Split screen: horizontal field of view compared to the full screen one.
 // Lower than 1.0 gives a wider angle (more of the track around the ship).
 #define SPLIT_FOV_SCALE 0.9f
@@ -63,7 +73,8 @@ static int render_clip_free = 0;
 
 #define TEXTURES_MAX 256
 
-#define RENDER_STATEMAP(w,t,c,bl) (((int)(w) << 1) | ((int)(t) << 2) | ((int)vp_split << 3) | ((int)(bl) << 4))
+// (mirror_now: the headers carry the culling direction, see update_header())
+#define RENDER_STATEMAP(w,t,c,bl) ((int)mirror_now | ((int)(w) << 1) | ((int)(t) << 2) | ((int)vp_split << 3) | ((int)(bl) << 4))
 
 extern void memcpy32(const void *dst, const void *src, size_t s);
 
@@ -326,8 +337,8 @@ static void CODE_DRAW update_header(uint16_t texture_index) {
 		hp[1] = header1;
 		hp[2] = header2;
 
-		// culling on
-		header1 |= (PVR_CULLING_CCW << PVR_TA_PM1_CULLING_SHIFT);
+		// culling on (the other side in a mirrored 3D view, see mirror_now)
+		header1 |= ((mirror_now ? PVR_CULLING_CW : PVR_CULLING_CCW) << PVR_TA_PM1_CULLING_SHIFT);
 		hp = (uint32_t *)chdr[texture_index][1];
 		hp[0] = (hp[0] & ~PVR_TA_CMD_USERCLIP_MASK) | vp_clip_bits;
 		hp[1] = header1;
@@ -475,7 +486,26 @@ void render_set_screen_size(vec2i_t size) {
 		0, 0, (96000.0f + NEAR_PLANE) * nf, -1,
 		0, 0, 2 * 96000.0f * NEAR_PLANE * nf, 0);
 
+	if (mirror_enabled) {
+		projection_mat.m[0] = -projection_mat.m[0];
+	}
+
 	memcpy32(&vp_mat.m[0], &projection_mat.m[0], 16*4);
+}
+
+void render_set_mirror(bool enabled) {
+	mirror_enabled = enabled ? 1 : 0;
+	mirror_now = 0;
+	render_area_sign = enabled ? -1.0f : 1.0f;
+
+	float sx = fabsf(projection_mat.m[0]);
+	projection_mat.m[0] = enabled ? -sx : sx;
+	vp_mat.m[0] = projection_mat.m[0];
+	frustum_dirty = 1;
+
+	// Force the next polygon to send a new header
+	render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
+	render_state.last_index = 256;
 }
 
 vec2i_t render_res_to_size(render_resolution_t res) {
@@ -515,6 +545,9 @@ void render_set_viewport(int x, int y, int w, int h) {
 	// Keep the horizontal field of view, adapt the vertical one
 	float sx = split ? proj_x * SPLIT_FOV_SCALE : proj_x;
 	float sy = split ? sx * ((float)w / (float)h) : proj_f;
+	if (mirror_enabled) {
+		sx = -sx; // mirrored image, see render_set_mirror()
+	}
 	projection_mat.m[0] = sx;
 	projection_mat.m[5] = sy;
 	vp_mat.m[0] = sx;
@@ -782,11 +815,21 @@ void render_set_view(vec3_t pos, vec3_t angles) {
 	mat4_translate(&view_mat, vec3_inv(pos));
 	mat4_set_yaw_pitch_roll(&sprite_mat, vec3(-angles.x, angles.y - F_PI, 0));
 	frustum_dirty = 1;
+
+	if (mirror_now != mirror_enabled) {
+		mirror_now = mirror_enabled;
+		render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
+	}
 }
 
 void render_set_view_2d(void) {
 	render_set_depth_test(false);
 	render_set_depth_write(false);
+
+	if (mirror_now) {
+		mirror_now = 0; // the 2D drawing is never mirrored
+		render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
+	}
 
 	float near = -1;
 	float far = 1;

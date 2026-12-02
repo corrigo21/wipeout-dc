@@ -587,7 +587,8 @@ void game_init(void) {
 	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_L_STICK_LEFT, A_MENU_LEFT);
 	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_L_STICK_RIGHT, A_MENU_RIGHT);
 
-	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_X, A_MENU_BACK);
+	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_X, A_MENU_X); // back, see menu_update()
+	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_Y, A_MENU_Y);
 	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_B, A_MENU_BACK);
 
 	input_bind(INPUT_LAYER_SYSTEM, INPUT_GAMEPAD_A, A_MENU_SELECT);
@@ -664,6 +665,9 @@ void game_update(void) {
 		render_textures_reset(global_textures_len);
 		mem_reset(global_mem_mark);
 		system_reset_cycle_time();
+		render_set_mirror(false); // only in a race, see race_start()
+		g.race_without_cpu = false;
+		g.race_mirror = false;
 
 		if (scene_current != GAME_SCENE_NONE) {
 			game_scenes[scene_current].init();

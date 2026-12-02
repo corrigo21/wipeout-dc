@@ -301,7 +301,7 @@ void race_update_logic(void) {
 			system_time_scale_set(0);
 			render_set_classic_path(!render_classic_path());
 		}
-		else if (debug_capture && (input_pressed(A_MENU_START) || input_pressed(A_MENU_BACK) || input_pressed(A_MENU_SELECT))) {
+		else if (debug_capture && (input_pressed(A_MENU_START) || input_pressed(A_MENU_BACK) || input_pressed(A_MENU_X) || input_pressed(A_MENU_SELECT))) {
 			// back to the pause menu
 			race_debug_capture_reset();
 		}
@@ -465,6 +465,11 @@ void race_start(void) {
 			g.human_pilot[g.num_players++] = pilot;
 		}
 	}
+
+	// Options of the circuits page, for a race of several players only
+	g.race_without_cpu = (g.num_players > 1) && g.no_cpu_opponents;
+	g.race_mirror = (g.num_players > 1) && g.mirror_mode;
+	render_set_mirror(g.race_mirror);
 
 	render_state.in_race = 1;
 	active_menu = NULL;

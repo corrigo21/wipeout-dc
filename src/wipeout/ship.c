@@ -97,6 +97,29 @@ void ships_init(section_t *section) {
 		}
 	}
 
+	// Without CPU opponents: the ships of the players take the first places
+	// of the grid, in the same order (player 1 still the last of them)
+	if (g.race_without_cpu) {
+		int ordered[NUM_PILOTS];
+		int n = 0;
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < len(ranks_to_pilots); i++) {
+				bool human = false;
+				for (int p = 0; p < g.num_players; p++) {
+					if (g.human_pilot[p] == ranks_to_pilots[i]) {
+						human = true;
+					}
+				}
+				if (human == (pass == 0)) {
+					ordered[n++] = ranks_to_pilots[i];
+				}
+			}
+		}
+		for (int i = 0; i < len(ranks_to_pilots); i++) {
+			ranks_to_pilots[i] = ordered[i];
+		}
+	}
+
 	int start_line_pos = def.circuts[g.circut].settings[g.race_class].start_line_pos;
 	for (int i = 0; i < start_line_pos - 15; i++) {
 		section = section->next;
@@ -138,11 +161,18 @@ void ships_update(void) {
 	}
 	else {
 		for (int i = 0; i < len(g.ships); i++) {
-			ship_update(&g.ships[i]);
+			if (!ship_is_absent(&g.ships[i])) {
+				ship_update(&g.ships[i]);
+			}
 		}
 		for (int j = 0; j < (len(g.ships) - 1); j++) {
+			if (ship_is_absent(&g.ships[j])) {
+				continue;
+			}
 			for (int i = j + 1; i < len(g.ships); i++) {
-				ship_collide_with_ship(&g.ships[i], &g.ships[j]);
+				if (!ship_is_absent(&g.ships[i])) {
+					ship_collide_with_ship(&g.ships[i], &g.ships[j]);
+				}
 			}
 		}
 
@@ -155,8 +185,17 @@ void ships_update(void) {
 
 		if (human_racing) {
 			sort(g.race_ranks, len(g.race_ranks), sort_rank_compare);
+			// (absent ships, see ship_is_absent(): ranked after the others)
+			int rank = 1;
 			for (int32_t i = 0; i < len(g.ships); i++) {
-				g.ships[g.race_ranks[i].pilot].position_rank = i + 1;
+				if (!ship_is_absent(&g.ships[g.race_ranks[i].pilot])) {
+					g.ships[g.race_ranks[i].pilot].position_rank = rank++;
+				}
+			}
+			for (int32_t i = 0; i < len(g.ships); i++) {
+				if (ship_is_absent(&g.ships[g.race_ranks[i].pilot])) {
+					g.ships[g.race_ranks[i].pilot].position_rank = rank++;
+				}
 			}
 		}
 	}
@@ -179,7 +218,8 @@ void ships_draw(void) {
 	for (int i = 0; i < len(g.ships); i++) {
 		if (
 			(i == g.render_pilot && flags_is(g.ships[i].flags, SHIP_VIEW_INTERNAL) && flags_not(g.ships[i].flags, SHIP_IN_RESCUE)) ||
-			(g.race_type == RACE_TYPE_TIME_TRIAL && i != g.pilot)
+			(g.race_type == RACE_TYPE_TIME_TRIAL && i != g.pilot) ||
+			ship_is_absent(&g.ships[i])
 		) {
 			continue;
 		}
@@ -227,6 +267,7 @@ void ships_draw(void) {
 	for (int i = 0; i < len(g.ships); i++) {
 		if (
 			(g.race_type == RACE_TYPE_TIME_TRIAL && i != g.pilot) ||
+			ship_is_absent(&g.ships[i]) ||
 			flags_not(g.ships[i].flags, SHIP_VISIBLE) || 
 			flags_is(g.ships[i].flags, SHIP_FLYING) ||
 			flags_is(g.ships[i].flags, SHIP_IN_RESCUE)

@@ -211,8 +211,9 @@ void menu_update(menu_t *menu) {
 		}
 	}
 
-	// Handle back buttons
-	if (input_pressed(A_MENU_BACK) || input_pressed(A_MENU_QUIT)) {
+	// Handle back buttons (X too, unless the page uses it)
+	if (input_pressed(A_MENU_BACK) || input_pressed(A_MENU_QUIT) ||
+	    (input_pressed(A_MENU_X) && flags_not(page->layout_flags, MENU_OWN_X))) {
 		if (menu->index != 0) {
 			menu_pop(menu);
 			sfx_from_menu = 1;

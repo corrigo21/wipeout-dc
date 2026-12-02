@@ -906,7 +906,7 @@ static void page_ships_input(menu_t *menu) {
 				go = true;
 			}
 		}
-		else if (input_pressed(A_MENU_BACK)) {
+		else if (input_pressed(A_MENU_BACK) || input_pressed(A_MENU_X)) {
 			if (ship_ready[p]) {
 				ship_ready[p] = false;
 				sfx_play(SFX_MENU_SELECT);
@@ -1019,6 +1019,37 @@ static void button_circut_select(menu_t *menu, int data) {
 	game_set_scene(GAME_SCENE_RACE);
 }
 
+// Several players: two options under the list of circuits, changed with a
+// button of player 1 (the one who chooses the circuit). Y: CPU opponents
+// (YES: the 8 ships, NO: only the ones of the players). X: mirror mode (the
+// image and the steering are mirrored, see render_set_mirror()). X is not
+// "back" on this page (MENU_OWN_X): B still is.
+static const char *opts_no_yes[] = {"NO", "YES"};
+
+static void page_circut_option_draw(const char *button, const char *label, const char *value, int y) {
+	ui_pos_t anchor = UI_POS_TOP | UI_POS_CENTER;
+	int x = -108;
+	ui_draw_text(button, ui_scaled_pos(anchor, vec2i(x, y)), UI_SIZE_8, UI_COLOR_ACCENT);
+	ui_draw_text(label, ui_scaled_pos(anchor, vec2i(x + 22, y)), UI_SIZE_8, UI_COLOR_DEFAULT);
+	ui_draw_text(value, ui_scaled_pos(anchor, vec2i(x + 216 - ui_text_width(value, UI_SIZE_8), y)), UI_SIZE_8, UI_COLOR_ACCENT);
+}
+
+static void page_circut_options(menu_t *menu) {
+	if (input_pressed(A_MENU_Y)) {
+		g.no_cpu_opponents = !g.no_cpu_opponents;
+		sfx_play(SFX_MENU_SELECT);
+	}
+	if (input_pressed(A_MENU_X)) {
+		g.mirror_mode = !g.mirror_mode;
+		sfx_play(SFX_MENU_SELECT);
+	}
+
+	// between the title (moved up, see page_circut_init()) and the picture
+	int y = menu->pages[menu->index].title_pos.y + 16;
+	page_circut_option_draw("Y", "CPU OPPONENTS", opts_no_yes[!g.no_cpu_opponents], y);
+	page_circut_option_draw("X", "MIRROR MODE", opts_off_on[g.mirror_mode], y + 11);
+}
+
 static void page_circut_draw(menu_t *menu, int data) {
 	vec2i_t pos;
 	vec2i_t size;
@@ -1060,11 +1091,28 @@ static void page_circut_draw(menu_t *menu, int data) {
 		}
 	}
 	render_push_2d(scaled_pos, scaled_size, rgba(255,255,255,255), texture_from_list(track_images, data));
+
+	if (g.players_chosen > 1) {
+		page_circut_options(menu);
+	}
+}
+
+// Put the cursor of a page on the entry of this data
+static void menu_page_select_data(menu_page_t *page, int data) {
+	for (int i = 0; i < page->entries_len; i++) {
+		if (page->entries[i].data == data) {
+			page->index = i;
+			return;
+		}
+	}
 }
 
 static void page_circut_init(menu_t *menu) {
-	menu_page_t *page = menu_push(menu, "SELECT RACING CIRCUT", page_circut_draw);
+	menu_page_t *page = menu_push(menu, "SELECT RACING CIRCUIT", page_circut_draw);
 	flags_add(page->layout_flags, MENU_FIXED);
+	if (g.players_chosen > 1) {
+		flags_add(page->layout_flags, MENU_OWN_X); // mirror mode, see page_circut_options()
+	}
 	if (platform_screen_size().y == 360) {
 		page->title_pos = vec2i(0, 20);
 		page->items_pos = vec2i(0, -90);
@@ -1072,12 +1120,18 @@ static void page_circut_init(menu_t *menu) {
 		page->title_pos = vec2i(0, 30);
 		page->items_pos = vec2i(0, -110);
 	}
+	if (g.players_chosen > 1) {
+		page->title_pos.y -= 12; // room for the options under the title
+	}
 	page->title_anchor = UI_POS_TOP | UI_POS_CENTER;
 	page->items_anchor = UI_POS_BOTTOM | UI_POS_CENTER;
 	for (int i = 0; i < len(def.circuts); i++) {
 		if (!def.circuts[i].is_bonus_circut || save.has_bonus_circuts) {
 			menu_page_add_button(page, i, def.circuts[i].name, button_circut_select);
 		}
+	}
+	if (g.players_chosen > 1) {
+		menu_page_select_data(page, g.circut); // the circuit of the last race
 	}
 }
 
@@ -1095,6 +1149,34 @@ static void objects_unpack_imp(Object **dest_array, int len, Object *src) {
 
 extern global_render_state_t render_state;
 extern volatile uint32_t last_five_tracks[5];
+
+static main_menu_start_t main_menu_start = MAIN_MENU_START_TITLE;
+
+void main_menu_set_start(main_menu_start_t start) {
+	main_menu_start = start;
+}
+
+// The pages a single race of several players goes through, as if chosen
+// again: main, class, race type, number of players, ships (all ready for the
+// circuits), then the circuits. See main_menu_set_start().
+static void main_menu_open_at(main_menu_start_t start) {
+	page_main_init(main_menu);
+	menu_page_select_data(&main_menu->pages[main_menu->index], 0); // START GAME
+	page_race_class_init(main_menu);
+	menu_page_select_data(&main_menu->pages[main_menu->index], g.race_class);
+	page_race_type_init(main_menu);
+	menu_page_select_data(&main_menu->pages[main_menu->index], RACE_TYPE_SINGLE);
+	page_players_init(main_menu);
+	menu_page_select_data(&main_menu->pages[main_menu->index], g.players_chosen);
+	page_ships_init(main_menu);
+	if (start == MAIN_MENU_START_CIRCUITS) {
+		for (int p = 0; p < g.players_chosen; p++) {
+			ship_ready[p] = true;
+		}
+		page_circut_init(main_menu);
+		menu_page_select_data(&main_menu->pages[main_menu->index], g.circut);
+	}
+}
 
 void main_menu_init(void) {
 	render_state.in_menu = 1;
@@ -1135,7 +1217,13 @@ void main_menu_init(void) {
 	render_state.LOAD_UNFILTERED = 0;
 
 	menu_reset(main_menu);
-	page_main_init(main_menu);
+	if (main_menu_start != MAIN_MENU_START_TITLE && g.race_type == RACE_TYPE_SINGLE && g.players_chosen > 1) {
+		main_menu_open_at(main_menu_start);
+	}
+	else {
+		page_main_init(main_menu);
+	}
+	main_menu_start = MAIN_MENU_START_TITLE; // only once
 
 	// don't play music until everything is loaded from disc
 

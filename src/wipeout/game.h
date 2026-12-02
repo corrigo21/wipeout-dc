@@ -40,6 +40,11 @@ typedef enum {
 	A_MENU_SELECT,
 	A_MENU_START,
 	A_MENU_QUIT,
+	// X: back (A_MENU_BACK) on every page, except on the circuits page with
+	// several players (mirror mode, see page_circut_draw()). Y: CPU opponents
+	// on that page, nothing elsewhere.
+	A_MENU_X,
+	A_MENU_Y,
 } action_t;
 
 static inline char *action_string(action_t action) {
@@ -238,6 +243,15 @@ typedef struct {
 	int chosen_pilot[MAX_HUMAN_PLAYERS]; // ship chosen by each of them (see race_start())
 	int num_players;
 	int human_pilot[MAX_HUMAN_PLAYERS];
+
+	// Options of the circuits page with several players (kept until the
+	// console is switched off, not saved): no CPU opponents (Y), mirror mode
+	// (X). race_start() applies them to a race of several players only.
+	bool no_cpu_opponents;
+	bool mirror_mode;
+	bool race_without_cpu; // this race: only the ships of the human players
+	bool race_mirror;      // this race: image and steering mirrored
+
 	bool is_attract_mode;
 	bool show_credits;
 
@@ -322,6 +336,12 @@ static inline camera_t *camera_of_player(int player) {
 
 static inline droid_t *droid_of_player(int player) {
 	return (player <= 0) ? &g.droid : &g.droid_p[player - 1];
+}
+
+// Race without CPU opponents: the ships of the computer are not in the race
+// (not updated, not drawn, no collisions, not ranked, not targeted)
+static inline bool ship_is_absent(const ship_t *ship) {
+	return g.race_without_cpu && ship->player_index < 0;
 }
 
 // Split screen draws the track once per player: shorten the draw distances

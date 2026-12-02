@@ -110,6 +110,13 @@ void render_set_clip_free(int enabled);
 void render_set_classic_path(int enabled);
 int render_classic_path(void);
 
+// Mirror mode (option of the races of several players): the 3D image is
+// mirrored left to right, the 2D drawing (HUD, menus) is not. Set by
+// race_start(), cleared when the scene changes. render_area_sign is -1 when
+// mirrored: the sign to apply to a screen area before a back face test.
+void render_set_mirror(bool enabled);
+extern float render_area_sign;
+
 // Split screen, objects completely in front of the near plane (see
 // object_draw_projected() in object.c): vertices clipped and projected once
 // each, polygons sent already projected. A single sided polygon is only

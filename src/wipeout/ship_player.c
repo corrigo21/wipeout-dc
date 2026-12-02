@@ -202,23 +202,30 @@ void ship_player_update_race(ship_t *self) {
 	// will have no influence on the original behavior.
 	self->angular_acceleration = vec3(0, 0, 0);
 
-	if (input_state(A_LEFT)) {
+	// Mirror mode: the image is mirrored, not the track. LEFT on the screen
+	// turns the ship to its right, and the air brakes are swapped too.
+	action_t act_left = g.race_mirror ? A_RIGHT : A_LEFT;
+	action_t act_right = g.race_mirror ? A_LEFT : A_RIGHT;
+	action_t act_brake_left = g.race_mirror ? A_BRAKE_RIGHT : A_BRAKE_LEFT;
+	action_t act_brake_right = g.race_mirror ? A_BRAKE_LEFT : A_BRAKE_RIGHT;
+
+	if (input_state(act_left)) {
 		if (self->angular_velocity.y < 0) {
 			self->angular_acceleration.y += self->turn_rate * 2;
 		}
 		else {
-			float turn_target = powf(input_state(A_LEFT), save.analog_response);
+			float turn_target = powf(input_state(act_left), save.analog_response);
 			if (turn_target * self->turn_rate_max > self->angular_velocity.y) {
 				self->angular_acceleration.y += self->turn_rate;
 			}
 		}
 	}
-	else if (input_state(A_RIGHT)) {
+	else if (input_state(act_right)) {
 		if (self->angular_velocity.y > 0) {
 			self->angular_acceleration.y -= self->turn_rate * 2;
 		}
 		else {
-			float turn_target = powf(input_state(A_RIGHT), save.analog_response);
+			float turn_target = powf(input_state(act_right), save.analog_response);
 			if (turn_target * -self->turn_rate_max < self->angular_velocity.y) {	
 				self->angular_acceleration.y -= self->turn_rate;
 			}
@@ -268,7 +275,7 @@ void ship_player_update_race(ship_t *self) {
 	self->thrust_mag = clamp(self->thrust_mag, 0.0f, self->current_thrust_max);
 
 	// Brake
-	if (input_state(A_BRAKE_RIGHT))	{
+	if (input_state(act_brake_right))	{
 		self->brake_right += SHIP_BRAKE_RATE * system_tick();
 	}
 	else if (self->brake_right > 0.0f) {
@@ -276,7 +283,7 @@ void ship_player_update_race(ship_t *self) {
 	}
 	self->brake_right = clamp(self->brake_right, 0.0f, 256.0f);
 
-	if (input_state(A_BRAKE_LEFT))	{
+	if (input_state(act_brake_left))	{
 		self->brake_left += SHIP_BRAKE_RATE * system_tick();
 	}
 	else if (self->brake_left > 0) {
@@ -608,7 +615,7 @@ ship_t *ship_player_find_target(ship_t *self) {
 
 	for (int i = 0; i < len(g.ships); i++) {
 		ship_t *other = &g.ships[i];
-		if (self == other) {
+		if (self == other || ship_is_absent(other)) {
 			continue;
 		}
 		

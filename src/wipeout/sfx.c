@@ -282,6 +282,9 @@ sfx_t *sfx_play_at(sfx_source_t source_index, vec3_t pos, vec3_t vel, float volu
 
 	sfx->volume = clamp(scale(distance, 512, 32768, 1, 0), 0, 1) * volume;
 	sfx->pan = -sinf(bump_atan2f(g.camera.position.x - pos.x, g.camera.position.z - pos.z)+g.camera.angle.y);
+	if (g.race_mirror) {
+		sfx->pan = -sfx->pan; // mirrored image: the sound follows it
+	}
 
 	// Doppler effect
 	float away = vec3_dot(relative_velocity, relative_position) * approx_recip(distance); // / distance;
@@ -347,6 +350,9 @@ void sfx_set_position(sfx_t *sfx, vec3_t pos, vec3_t vel, float volume) {
 
 	sfx->volume = clamp(scale(distance, 512, 32768, 1, 0), 0, 1) * volume;
 	sfx->pan = -sinf(bump_atan2f(g.camera.position.x - pos.x, g.camera.position.z - pos.z)+g.camera.angle.y);
+	if (g.race_mirror) {
+		sfx->pan = -sfx->pan; // mirrored image: the sound follows it
+	}
 
 	// Doppler effect
 	float away = vec3_dot(relative_velocity, relative_position) * approx_recip(distance); // / distance;
