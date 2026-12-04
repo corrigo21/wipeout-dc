@@ -71,15 +71,15 @@ void vibration_stop_all(void) {
 	}
 }
 
-// The vibration pack plugged into the controller of a player: the player is
-// the Nth controller, as in platform_pump_events()
+// The vibration pack plugged into the controller of a player (same port as in
+// platform_pump_events())
 static maple_device_t *vibration_pack(int player) {
-	maple_device_t *cont = maple_enum_type(player, MAPLE_FUNC_CONTROLLER);
-	if (!cont) {
+	int port = platform_player_port(player);
+	if (port < 0) {
 		return NULL;
 	}
 	for (int unit = 1; unit < MAPLE_UNIT_COUNT; unit++) {
-		maple_device_t *dev = maple_enum_dev(cont->port, unit);
+		maple_device_t *dev = maple_enum_dev(port, unit);
 		if (dev && (dev->info.functions & MAPLE_FUNC_PURUPURU)) {
 			return dev;
 		}
@@ -130,7 +130,23 @@ void vibration_update(void) {
 			continue;
 		}
 		uint32_t effect = requested[p] ? effects[requested[p] - 1].effect.raw : effect_stop.raw;
-		if (!vibration_send(pack, effect)) {
+		// KallistiOS checks one port per vertical blank, in turn (vbl_autodetect,
+		// maple_irq.c). Measured on a real console with official vibration packs
+		// (03/12): an order sent to a pack in the same exchange as the check of
+		// its port makes the check fail about once in four, and KallistiOS then
+		// disconnects the whole port (controller, memory card, pack) for about
+		// 0.1 s. When the port of the pack is the next one checked, the order
+		// waits for the next frame. Interrupts are off so that no vertical blank
+		// comes between the test and the queueing of the order.
+		int irq = irq_disable();
+		bool checked_next = maple_state.detect_port_next == pack->port;
+		bool sent = !checked_next && vibration_send(pack, effect);
+		irq_restore(irq);
+		if (checked_next) {
+			STAT(vibration_stats.delayed++);
+			continue;
+		}
+		if (!sent) {
 			STAT(vibration_stats.busy++);
 			// Busy: try again at the next frame. No answer after half a second
 			// (pack pulled out?): free the frame, as purupuru_rumble_raw() does.

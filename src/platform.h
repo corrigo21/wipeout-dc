@@ -5,6 +5,7 @@
 
 void platform_exit(void);
 int platform_num_controllers(void);
+int platform_player_port(int player); // port of the controller of a player (-1: none)
 vec2i_t platform_screen_size(void);
 float platform_now(void);
 bool platform_get_fullscreen(void);

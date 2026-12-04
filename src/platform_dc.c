@@ -43,15 +43,108 @@ int if_to_await = 0;
 
 static uint16_t old_buttons_p[INPUT_MAX_PLAYERS];
 
-// Number of controllers currently plugged in (up to INPUT_MAX_PLAYERS)
+// -----------------------------------------------------------------------------
+// Controllers and players. Player N is the Nth controller found, in port order
+// (A to D), but the port of each player is kept in a table (player_port)
+// instead of being looked up again at every frame:
+// - KallistiOS disconnects a controller that misses one of its periodic checks
+//   and connects it again a few frames later (maple_irq.c). Looked up by rank,
+//   the next players would shift during these frames (player 2 reading the
+//   controller of player 3).
+// - The table changes only when the set of controllers has stayed the same for
+//   CONTROLLERS_STABLE_TIME, and never during a race (the demo excepted): a
+//   player whose controller is pulled out keeps their number, and gets their
+//   ship back by plugging a controller into the same port.
+#define CONTROLLERS_STABLE_TIME 0.5f
+#define CONTROLLER_RELEASE_TIME 0.25f // missing for longer: its buttons are released
+
+static int player_port[INPUT_MAX_PLAYERS] = {-1, -1, -1, -1};
+static uint8_t ports_mapped = 0;    // ports of the controllers in player_port
+static uint8_t ports_candidate = 0; // ports seen lately, not mapped yet
+static float ports_candidate_since = 0;
+static bool ports_init = false;
+static bool player_missing[INPUT_MAX_PLAYERS];
+static float player_missing_since[INPUT_MAX_PLAYERS];
+static bool player_released[INPUT_MAX_PLAYERS];
+
+// The controller in a port (NULL: none, or disconnected for the moment)
+static maple_device_t *port_controller(int port)
+{
+	maple_device_t *dev = maple_enum_dev(port, 0);
+	return (dev && (dev->info.functions & MAPLE_FUNC_CONTROLLER)) ? dev : NULL;
+}
+
+static void players_assign(uint8_t ports)
+{
+	int player = 0;
+	for (int port = 0; port < MAPLE_PORT_COUNT && player < INPUT_MAX_PLAYERS; port++) {
+		if (ports & (1 << port))
+			player_port[player++] = port;
+	}
+	for (; player < INPUT_MAX_PLAYERS; player++)
+		player_port[player] = -1;
+	ports_mapped = ports;
+}
+
+static void players_update(void)
+{
+	uint8_t ports = 0;
+	for (int port = 0; port < MAPLE_PORT_COUNT; port++) {
+		if (port_controller(port))
+			ports |= 1 << port;
+	}
+	float now = platform_now();
+	if (!ports_init) {
+		ports_init = true;
+		players_assign(ports);
+		ports_candidate = ports;
+		return;
+	}
+	if (ports == ports_mapped) {
+		ports_candidate = ports;
+		return;
+	}
+	if (ports != ports_candidate) {
+		ports_candidate = ports;
+		ports_candidate_since = now;
+		return;
+	}
+	bool racing = render_state.in_race && !g.is_attract_mode;
+	if (!racing && now - ports_candidate_since >= CONTROLLERS_STABLE_TIME)
+		players_assign(ports);
+}
+
+// Port of the controller of a player (-1: no controller)
+int platform_player_port(int player)
+{
+	if (!ports_init)
+		players_update();
+	return (player >= 0 && player < INPUT_MAX_PLAYERS) ? player_port[player] : -1;
+}
+
+// Number of controllers plugged in (up to INPUT_MAX_PLAYERS)
 int platform_num_controllers(void)
 {
-	int n = 0;
-	for (int i = 0; i < INPUT_MAX_PLAYERS; i++) {
-		if (maple_enum_type(i, MAPLE_FUNC_CONTROLLER))
-			n++;
-	}
-	return n;
+	if (!ports_init)
+		players_update();
+	int n = __builtin_popcount(ports_mapped);
+	return n < INPUT_MAX_PLAYERS ? n : INPUT_MAX_PLAYERS;
+}
+
+// All the buttons of a player released (controller missing)
+static void controller_release(int player)
+{
+	static const button_t buttons[] = {
+		INPUT_GAMEPAD_L_STICK_LEFT, INPUT_GAMEPAD_L_STICK_RIGHT, INPUT_GAMEPAD_L_STICK_UP, INPUT_GAMEPAD_L_STICK_DOWN,
+		INPUT_GAMEPAD_START, INPUT_GAMEPAD_A, INPUT_GAMEPAD_B, INPUT_GAMEPAD_X, INPUT_GAMEPAD_Y,
+		INPUT_GAMEPAD_L_TRIGGER, INPUT_GAMEPAD_R_TRIGGER,
+		INPUT_GAMEPAD_DPAD_UP, INPUT_GAMEPAD_DPAD_DOWN, INPUT_GAMEPAD_DPAD_LEFT, INPUT_GAMEPAD_DPAD_RIGHT,
+	};
+	for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+		input_set_player_button_state(player, buttons[i], 0);
+	old_buttons_p[player] = 0;
+	if (player == 0)
+		old_buttons = 0;
 }
 
 static void pump_controller(int player, cont_state_t *state)
@@ -138,16 +231,45 @@ static void pump_controller(int player, cont_state_t *state)
 
 void platform_pump_events()
 {
+	players_update();
+	float now = platform_now();
+
 	for (int player = 0; player < INPUT_MAX_PLAYERS; player++) {
-		maple_device_t *cont = maple_enum_type(player, MAPLE_FUNC_CONTROLLER);
-		if (!cont)
+		if (player_port[player] < 0)
 			continue;
 
-		cont_state_t *state = (cont_state_t *)maple_dev_status(cont);
-		if (!state)
-			continue;
+		// The state is copied with interrupts off: a disconnection (vertical
+		// blank interrupt) frees the status buffer of the controller.
+		maple_device_t *cont = port_controller(player_port[player]);
+		cont_state_t state;
+		bool ok = false;
+		int irq = irq_disable();
+		if (cont && cont->valid && cont->status_valid && cont->status) {
+			state = *(cont_state_t *)cont->status;
+			ok = true;
+		}
+		irq_restore(irq);
 
-		pump_controller(player, state);
+		if (!ok) {
+			// Missing: pulled out, or connected again by KallistiOS and not
+			// read yet. Never wait for it (maple_dev_status() would loop until
+			// the next exchange on the controller bus: up to 50 ms on a real
+			// console). Its last state is kept; after CONTROLLER_RELEASE_TIME,
+			// its buttons are released.
+			if (!player_missing[player]) {
+				player_missing[player] = true;
+				player_missing_since[player] = now;
+			}
+			else if (!player_released[player] && now - player_missing_since[player] > CONTROLLER_RELEASE_TIME) {
+				controller_release(player);
+				player_released[player] = true;
+			}
+			continue;
+		}
+		player_missing[player] = false;
+		player_released[player] = false;
+
+		pump_controller(player, &state);
 	}
 
 	vibration_update();

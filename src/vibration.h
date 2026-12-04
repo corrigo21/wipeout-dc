@@ -40,6 +40,7 @@ typedef struct {
 	int answers;              // answers of the vibration packs
 	int answers_ok;           // of which "OK"
 	int busy;                 // sending put off to the next frame (frame busy)
+	int delayed;              // sending put off to the next frame (port checked by KallistiOS)
 	int no_pack;              // requests for a player without vibration pack
 } vibration_stats_t;
 extern volatile vibration_stats_t vibration_stats;
