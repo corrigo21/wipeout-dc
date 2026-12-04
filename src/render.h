@@ -14,6 +14,7 @@
 // functions that run together do not overlap.
 #define CODE_DRAW __attribute__((section(".sub0"))) // decor, ships, droids, track (split screen)
 #define CODE_CLIP __attribute__((section(".sub1"))) // objects crossing the near plane, clipping
+#define CODE_HUD __attribute__((section(".sub2")))  // HUD of each view (step 20): texts, speedometer
 
 typedef enum {
 	RENDER_BLEND_NORMAL,

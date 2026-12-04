@@ -500,3 +500,44 @@ _fast_mat_apply:
 .fast_mat_apply_end:
         .size    _fast_mat_apply,.fast_mat_apply_end - _fast_mat_apply
 
+
+! Step 20: copy of sq_fast_cpy of KallistiOS (arch/dreamcast/hardware/
+! sq_fast_cpy.s, Copyright (C) 2024 Andy Barajas, KallistiOS license), in the
+! section .sub0 with the drawing functions: the polygons of the track, of the
+! HUD and the headers are sent by it, at a fixed place in the code cache
+! (pvr_prim then sq_fast_cpy are in KallistiOS, at a place that changes with
+! the size of the code). 32 bytes at a time, 8 by 8 (pair moves).
+!
+! void ta_send32(uint32_t *dest, const void *src, int n);
+! r4: dest (32-byte aligned store queue address)
+! r5: src (8-byte aligned)
+! r6: n (number of 32-byte blocks)
+    .align 5
+.globl _ta_send32
+    .type _ta_send32, @function
+_ta_send32:
+    fschg              ! pair moves
+    tst    r6, r6
+    bt/s   .ta_send32_exit
+    mov    r4, r0
+1:
+    fmov.d @r5+, dr0
+    mov    r4, r1
+    fmov.d @r5+, dr2
+    add    #32, r1
+    fmov.d @r5+, dr4
+    fmov.d @r5+, dr6
+    pref   @r5         ! next 32 bytes of the source
+    dt     r6
+    fmov.d dr6, @-r1
+    fmov.d dr4, @-r1
+    fmov.d dr2, @-r1
+    fmov.d dr0, @-r1
+    add    #32, r4
+    bf.s   1b
+    pref   @r1         ! send the store queue
+.ta_send32_exit:
+    rts
+    fschg
+.ta_send32_end:
+    .size  _ta_send32,.ta_send32_end - _ta_send32

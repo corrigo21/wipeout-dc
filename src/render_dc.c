@@ -173,7 +173,26 @@ typedef struct {
 float screen_2d_z = -1.0f;
 
 pvr_dr_state_t dr_state;
-pvr_vertex_t vs[5];
+// aligned: sent 8 bytes at a time (ta_send32, sq_fast_cpy)
+pvr_vertex_t __attribute__((aligned(32))) vs[5];
+
+// Step 20: sends n blocks of 32 bytes to the graphics chip, as pvr_prim()
+// (lists not sent by DMA here: pvr_prim() only calls sq_fast_cpy()), but by
+// ta_send32 (asmfuncs.S), placed with the drawing functions in the code cache.
+void ta_send32(uint32_t *dest, const void *src, int n);
+#if MESURE_AUTO
+// Measurements (MESURE_AUTO): 1 = pvr_prim() as before step 20, to compare
+int render_ta_prim = 0;
+#endif
+static inline __attribute__((always_inline)) void ta_send(const void *src, int n) {
+#if MESURE_AUTO
+	if (render_ta_prim) {
+		pvr_prim(src, n * 32);
+		return;
+	}
+#endif
+	ta_send32(SQ_MASK_DEST(PVR_TA_INPUT), src, n);
+}
 void __attribute__((aligned(32))) *ptrs[TEXTURES_MAX] = {0};
 uint8_t __attribute__((aligned(32))) last_mode[TEXTURES_MAX] = {0};
 
@@ -735,7 +754,7 @@ void render_set_depth_write(bool enabled) {
 	}
 }
 
-void render_set_depth_test(bool enabled) {
+void CODE_HUD render_set_depth_test(bool enabled) {
 	if ((int)enabled != render_state.test_en) {
 		render_state.test_en = enabled;
 		render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
@@ -875,14 +894,14 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 
 			update_header(texture_index);
 
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(chdr[texture_index][render_state.cull_en], 1);
 		} else if (__builtin_expect(render_state.cull_dirty,0)) {
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(chdr[texture_index][render_state.cull_en], 1);
 
 			render_state.cull_dirty = 0;
 		}
 
-		pvr_prim(vs, sendverts * 32);
+		ta_send(vs, sendverts);
 	} else {
 		// boost/item pads use blending to be bright enough/glow
 		render_blend_mode_t prev_blend = render_state.blend_mode;
@@ -894,9 +913,9 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		last_mode[texture_index] = render_state.cur_mode;
 		update_header(texture_index);
 
-		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+		ta_send(chdr[texture_index][render_state.cull_en], 1);
 
-		pvr_prim(vs, sendverts * 32);
+		ta_send(vs, sendverts);
 
 		// blended quad
 		render_set_blend_mode(RENDER_BLEND_SPECIAL);
@@ -904,7 +923,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		last_mode[texture_index] = render_state.cur_mode;
 		update_header(texture_index);
 
-		pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+		ta_send(chdr[texture_index][render_state.cull_en], 1);
 
 		// slight offset up and toward near plane
 		for (int i=0;i<sendverts;i++) {
@@ -912,14 +931,14 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 			vs[i].z += 0.000005f;
 		}
 
-		pvr_prim(vs, sendverts * 32);
+		ta_send(vs, sendverts);
 
 		// restore blend mode that was set before any of this
 		render_set_blend_mode(prev_blend);
 	}
 }
 
-void  __attribute__((noinline)) render_quad(uint16_t texture_index) {
+void  __attribute__((noinline)) CODE_HUD render_quad(uint16_t texture_index) {
 	STAT_QUAD_CALL();
 	// ((vs[0].z >= -w0) | ((vs[1].z >= -w1) << 1) | ((vs[2].z >= -w2) << 2) | ((vs[3].z >= -w3) << 3))
 	uint32_t vismask;
@@ -2079,14 +2098,14 @@ static inline void projected_header(uint16_t texture_index) {
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(&chdr_notex[render_state.cull_en], 1);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(chdr[texture_index][render_state.cull_en], 1);
 	} else if (__builtin_expect(render_state.cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(&chdr_notex[render_state.cull_en], 1);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			ta_send(chdr[texture_index][render_state.cull_en], 1);
 
 		render_state.cull_dirty = 0;
 	}
@@ -2171,11 +2190,11 @@ void  __attribute__((noinline)) render_push_sprite(vec3_t pos, vec2i_t size, uin
 	render_quad(texture_index);
 }
 
-void render_push_2d(vec2i_t pos, vec2i_t size, rgba_t color, uint16_t texture_index) {
+void CODE_HUD render_push_2d(vec2i_t pos, vec2i_t size, rgba_t color, uint16_t texture_index) {
 	render_push_2d_tile(pos, vec2i(0, 0), render_texture_size(texture_index), size, color, texture_index);
 }
 
-void render_push_2d_tile(vec2i_t pos, vec2i_t uv_offset, vec2i_t uv_size, vec2i_t size, rgba_t color, uint16_t texture_index) {
+void CODE_HUD render_push_2d_tile(vec2i_t pos, vec2i_t uv_offset, vec2i_t uv_size, vec2i_t size, rgba_t color, uint16_t texture_index) {
 	vec2i_t tsize = render_texture_padsize(texture_index);
 	float rpw = approx_recip((float)tsize.x);
 	float rph = approx_recip((float)tsize.y);
@@ -2335,7 +2354,7 @@ createbail:
 	return texture_index;
 }
 
-vec2i_t render_texture_size(uint16_t texture_index) {
+vec2i_t CODE_HUD render_texture_size(uint16_t texture_index) {
 	return textures[texture_index].size;
 }
 

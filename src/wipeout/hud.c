@@ -66,7 +66,7 @@ void hud_load(void) {
 #include <kos.h>
 extern pvr_vertex_t vs[5];
 
-static void hud_draw_speedo_bar(vec2i_t *pos, const speedo_bar_t *a, const speedo_bar_t *b, float f, rgba_t color_override) {
+static void CODE_HUD hud_draw_speedo_bar(vec2i_t *pos, const speedo_bar_t *a, const speedo_bar_t *b, float f, rgba_t color_override) {
 	rgba_t left_color, right_color;
 	if (color_override.a > 0) {
 		left_color = color_override;
@@ -132,7 +132,7 @@ static void hud_draw_speedo_bar(vec2i_t *pos, const speedo_bar_t *a, const speed
 	render_hud_quad(HUD_NO_TEXTURE);
 }
 
-static void hud_draw_speedo_bars(vec2i_t *pos, float f, rgba_t color_override) {
+static void CODE_HUD hud_draw_speedo_bars(vec2i_t *pos, float f, rgba_t color_override) {
 	if (f <= 0) {
 		return;
 	}
@@ -288,7 +288,7 @@ static void hud_draw_target_icon(vec3_t position) {
 	render_push_2d(pos, size, rgba(255, 255, 255, 128), target_reticle);
 }
 
-void hud_draw(ship_t *ship) {
+void CODE_HUD hud_draw(ship_t *ship) {
 	// Current lap time
 	if (ship->lap >= 0) {
 		if (platform_screen_size().y == 360) {

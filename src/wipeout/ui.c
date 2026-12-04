@@ -83,7 +83,7 @@ void ui_set_scale(int scale) {
 }
 
 
-vec2i_t ui_scaled(vec2i_t v) {
+vec2i_t CODE_HUD ui_scaled(vec2i_t v) {
 	return vec2i(v.x * ui_scale, v.y * ui_scale);
 }
 
@@ -91,7 +91,7 @@ vec2i_t ui_scaled_screen(void) {
 	return vec2i_mulf(render_size(), ui_scale);
 }
 
-vec2i_t ui_scaled_pos(ui_pos_t anchor, vec2i_t offset) {
+vec2i_t CODE_HUD ui_scaled_pos(ui_pos_t anchor, vec2i_t offset) {
 	vec2i_t pos;
 	vec2i_t screen_size = render_size();
 
@@ -120,7 +120,7 @@ vec2i_t ui_scaled_pos(ui_pos_t anchor, vec2i_t offset) {
 
 #define char_to_glyph_index(C) (C >= '0' && C <= '9' ? (C - '0' + 26) : C - 'A')
 
-int ui_char_width(char c, ui_text_size_t size) {
+int CODE_HUD ui_char_width(char c, ui_text_size_t size) {
 	if (c == ' ') {
 		return 8;
 	}
@@ -173,7 +173,7 @@ void ui_draw_time(float time, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 	ui_draw_text(text_buffer, pos, size, color);
 }
 
-void ui_draw_number(int num, vec2i_t pos, ui_text_size_t size, rgba_t color) {
+void CODE_HUD ui_draw_number(int num, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 	char text_buffer[16];
 	text_buffer[15] = '\0';
 
@@ -190,7 +190,7 @@ void ui_draw_number(int num, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 
 int drawing_text = 0;
 
-void ui_draw_text(const char *text, vec2i_t pos, ui_text_size_t size, rgba_t color) {
+void CODE_HUD ui_draw_text(const char *text, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 	char_set_t *cs = &char_set[size];
 
 	for (int i = 0; text[i] != 0; i++) {
