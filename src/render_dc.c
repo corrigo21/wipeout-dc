@@ -2033,6 +2033,38 @@ void render_project_vertices(vector_t *v, uint8_t *codes, int count) {
 	}
 }
 
+// As render_project_vertices(), for an object that crosses the near plane
+// (object_draw_mixed() in object.c): the projected vertices go to another
+// array, so that the clip coordinates stay available for the polygons that
+// cross the near plane. front[i] is set when the vertex is in front of the near
+// plane, with the test of render_quad_noxform() and render_tri_noxform(): a
+// polygon whose vertices are all in front is not clipped there, and its
+// vertices get the same projection as here.
+void render_project_vertices_mixed(const vector_t *in, vector_t *out, uint8_t *codes, uint8_t *front, int count) {
+	for (int i = 0; i < count; i++) {
+		const float x = in[i].x;
+		const float y = in[i].y;
+		const float z = in[i].z;
+		const float w = in[i].w;
+		uint8_t cl = !(z > w);
+		cl = (cl << 1) | !(y > w);
+		cl = (cl << 1) | !(y < -w);
+		cl = (cl << 1) | !(x > w);
+		cl = (cl << 1) | !(x < -w);
+		codes[i] = cl;
+		front[i] = !(z < -w);
+		if (front[i]) {
+			pvr_vertex_t p;
+			p.x = x;
+			p.y = y;
+			perspdiv(&p, w);
+			out[i].x = p.x;
+			out[i].y = p.y;
+			out[i].z = p.z;
+		}
+	}
+}
+
 // Same header handling as render_quad_noxform_noclip()
 static inline void projected_header(uint16_t texture_index) {
 	int notex = (texture_index == RENDER_NO_TEXTURE);

@@ -98,6 +98,7 @@ int render_classic_path(void);
 // graphics chip.
 #define BACK_FACE_MARGIN 0.01f
 void render_project_vertices(vector_t *v, uint8_t *codes, int count);
+void render_project_vertices_mixed(const vector_t *in, vector_t *out, uint8_t *codes, uint8_t *front, int count);
 void render_quad_projected(uint16_t texture_index);
 void render_tri_projected(uint16_t texture_index);
 void render_header_only(uint16_t texture_index);

@@ -404,6 +404,7 @@ typedef union Prm {
 
 Object *objects_load(char *name, texture_list_t tl);
 void object_draw(Object *object, mat4_t *mat);
+extern int object_mixed_off; // 1 = objects crossing the near plane drawn as before (measurements)
 
 // The backface culling state that object_draw() leaves behind, even when
 // nothing of the object is in the view: that of its last primitive. For an

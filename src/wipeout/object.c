@@ -721,6 +721,29 @@ int xform_all_verts(vector_t *output, vector_t *input, int c);
 #define PROJECTED_MAX_VERTICES 1024
 static uint8_t vertex_codes[PROJECTED_MAX_VERTICES];
 
+// -----------------------------------------------------------------------------
+// Split screen, optimized path, objects that cross the near plane (the sky, which
+// surrounds the camera, a scenery object or a ship very close to the camera):
+// before, every polygon of such an object went through the clipping functions
+// (render_quad_noxform, render_tri_noxform), the slowest path. Now
+// (object_draw_mixed): each vertex is projected once into mixed_vertices
+// (render_project_vertices_mixed), the clip coordinates staying in
+// object->xform. Then, for each polygon:
+//  - all its vertices behind the near plane, or all outside of one side of
+//    the view: skipped, as the clipping functions would do;
+//  - all its vertices in front of the near plane: drawn as in
+//    object_draw_projected (the clipping functions would not clip it either);
+//  - otherwise (it crosses the near plane): given to the clipping functions,
+//    exactly as before.
+// object_mixed_off = 1 turns this path off (measurements).
+static vector_t mixed_vertices[PROJECTED_MAX_VERTICES] __attribute__((aligned(32)));
+static uint8_t vertex_front[PROJECTED_MAX_VERTICES];
+int object_mixed_off = 0;
+
+static inline int gt3_in_front(const GT3 *t, const uint8_t *front) {
+	return front[t->coords[0]] & front[t->coords[1]] & front[t->coords[2]];
+}
+
 // size of each primitive type, to step over a skipped one
 static const uint8_t prm_size[9] = {
 	0, sizeof(F3), sizeof(FT3), sizeof(F4), sizeof(FT4), sizeof(G3), sizeof(GT3), sizeof(G4), sizeof(GT4)
@@ -914,9 +937,14 @@ static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const ve
 	return PAIR_SENT;
 }
 
-static void object_draw_projected(Object *object, mat4_t *mat) {
-	const vector_t *vertex = object->xform; // once projected: x, y on screen, z = 1/w
+// mixed = 0: object_draw_projected ; mixed = 1: object_draw_mixed (see above).
+// Always inlined with a constant: two specialized functions, no test added to
+// the path of object_draw_projected.
+static inline __attribute__((always_inline)) void object_draw_projected_body(Object *object, mat4_t *mat, const int mixed) {
+	// once projected: x, y on screen, z = 1/w
+	const vector_t *vertex = mixed ? mixed_vertices : object->xform;
 	const uint8_t *codes = vertex_codes;
+	const uint8_t *front = vertex_front;
 	const uint8_t *pairs = object->strip_pairs;
 	Prm poly = {.primitive = object->primitives};
 	pvr_vertex_t *vs = vars.evs;
@@ -924,7 +952,11 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 	int skipped_last = 0; // the last polygon in the view was a skipped back face
 	uint16_t skipped_texture = 0;
 
-	render_project_vertices(object->xform, vertex_codes, object->vertices_len);
+	if (mixed) {
+		render_project_vertices_mixed(object->xform, mixed_vertices, vertex_codes, vertex_front, object->vertices_len);
+	} else {
+		render_project_vertices(object->xform, vertex_codes, object->vertices_len);
+	}
 
 	for (int i = 0; i < object->primitives_len; i++) {
 		const int16_t type = poly.primitive->type;
@@ -944,7 +976,22 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 		const bool single = flags_is(poly.primitive->flag, PRM_SINGLE_SIDED);
 		final_cull = single;
 
-		if (pairs && pairs[i]) {
+		int all_front = 1;
+		if (mixed) {
+			all_front = front[c[0]] & front[c[1]] & front[c[2]];
+			int any_front = front[c[0]] | front[c[1]] | front[c[2]];
+			if (quad) {
+				all_front &= front[c[3]];
+				any_front |= front[c[3]];
+			}
+			if (!any_front) {
+				// behind the near plane: as render_*_noxform()
+				poly.ptr += prm_size[type];
+				continue;
+			}
+		}
+
+		if (pairs && pairs[i] && (!mixed || (gt3_in_front(poly.gt3, front) && gt3_in_front(poly.gt3 + 1, front)))) {
 			// this triangle and the next one, as a strip
 			const int done = strip_pair_draw(poly.gt3, pairs[i], single, vertex, codes, vs);
 			if (done != PAIR_ONE_BY_ONE) {
@@ -983,8 +1030,8 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 		default:           texture = poly.gt4->texture; argb0 = poly.gt4->color[0]; break;
 		}
 
-		if (!quad) {
-			// as render_tri_noxform_noclip()
+		if (!quad && all_front) {
+			// as render_tri_noxform_noclip() (render_tri_noxform() does it itself)
 			if ((argb0 & 0xff000000) < 0xff000000) {
 				if ((argb0 & 0xff000000) != 0x60000000)
 					render_set_blend_mode(RENDER_BLEND_BRIGHTBRIGHT);
@@ -995,7 +1042,7 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 			}
 		}
 
-		if (single) {
+		if (single && all_front) {
 			// screen area of the triangle (0, 1, 2); a quad is a strip of
 			// 2 triangles, (0, 1, 2) and (2, 1, 3): both must face away
 			const vector_t *p0 = &vertex[c[0]];
@@ -1016,12 +1063,14 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 
 		render_set_cull_backface(single);
 
-		// the same vertex attributes as in object_draw()
-		set_position(&vs[0], &vertex[c[0]]);
-		set_position(&vs[1], &vertex[c[1]]);
-		set_position(&vs[2], &vertex[c[2]]);
+		// the same vertex attributes as in object_draw(); a polygon that
+		// crosses the near plane keeps its clip coordinates
+		const vector_t *pos = all_front ? vertex : object->xform;
+		set_position(&vs[0], &pos[c[0]]);
+		set_position(&vs[1], &pos[c[1]]);
+		set_position(&vs[2], &pos[c[2]]);
 		if (quad) {
-			set_position(&vs[3], &vertex[c[3]]);
+			set_position(&vs[3], &pos[c[3]]);
 			vs[2].flags = PVR_CMD_VERTEX;
 			vs[3].flags = PVR_CMD_VERTEX_EOL;
 		} else {
@@ -1087,7 +1136,19 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 			break;
 		}
 
-		if (quad) {
+		if (!all_front) {
+			// crosses the near plane: clipped, as before
+			float *w = vars.ws;
+			w[0] = object->xform[c[0]].w;
+			w[1] = object->xform[c[1]].w;
+			w[2] = object->xform[c[2]].w;
+			if (quad) {
+				w[3] = object->xform[c[3]].w;
+				render_quad_noxform(texture, w);
+			} else {
+				render_tri_noxform(texture, w);
+			}
+		} else if (quad) {
 			render_quad_projected(texture);
 		} else {
 			render_tri_projected(texture);
@@ -1103,6 +1164,14 @@ static void object_draw_projected(Object *object, mat4_t *mat) {
 	render_set_cull_backface(final_cull);
 }
 
+static void __attribute__((noinline)) object_draw_projected(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 0);
+}
+
+static void __attribute__((noinline)) object_draw_mixed(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 1);
+}
+
 void object_draw(Object *object, mat4_t *mat) {
 	vector_t *vertex = object->xform;
 	Prm poly = {.primitive = object->primitives};
@@ -1114,10 +1183,17 @@ void object_draw(Object *object, mat4_t *mat) {
 
 	render_set_model_mat(mat);
 	int wtest = xform_all_verts(object->xform, object->vertices, object->vertices_len);
-	if (wtest && g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
-		// split screen: vertices projected once each (see object_draw_projected)
-		object_draw_projected(object, mat);
-		return;
+	if (g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
+		if (wtest) {
+			// split screen: vertices projected once each (see object_draw_projected)
+			object_draw_projected(object, mat);
+			return;
+		}
+		if (!object_mixed_off) {
+			// split screen, object crossing the near plane (see object_draw_mixed)
+			object_draw_mixed(object, mat);
+			return;
+		}
 	}
 	if (wtest) {
 		quadfunc = render_quad_noxform_noclip;
