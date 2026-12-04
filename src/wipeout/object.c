@@ -756,6 +756,131 @@ static inline void set_position(pvr_vertex_t *d, const vector_t *s) {
 }
 
 // -----------------------------------------------------------------------------
+// Sending a polygon of object_draw_projected / object_draw_mixed without
+// function calls (instead of render_quad_projected / render_tri_projected, then
+// pvr_prim, then sq_fast_cpy): the same header test as projected_header() in
+// render_dc.c (the header itself, rare, is still sent by render_header_only),
+// then each vertex of vs[] copied into a store queue and sent to the graphics
+// chip (pvr_dr_target / pvr_dr_commit, the direct rendering of KallistiOS,
+// whose state render_frame_prepare initializes for each list). The graphics
+// chip receives exactly the same bytes, in the same order.
+// Step 18b: the vertices are no longer written into vs[] then copied: each one
+// is written straight into a store queue (send_vertex), with the same 32 bytes
+// (except u and v of a polygon without texture, which the graphics chip
+// ignores: 0 instead of what vs[] held). vs[] is then only used by the
+// polygons that cross the near plane (clipped).
+// send: how these polygons are sent, a constant given to
+// object_draw_projected_body(): 0 = as at step 17 (render_quad_projected and
+// render_tri_projected, state setters always called, no prefetch), 1 = step
+// 18a (vs[] copied into the store queues), 2 = step 18b (the game). The
+// measurement discs also have the functions of steps 17 and 18a, to compare
+// (object_send, below).
+#define DIRECT_ON (send >= 1)       // step 18a
+#define VERTICES_DIRECT (send >= 2) // step 18b
+
+extern pvr_dr_state_t dr_state;  // render_dc.c
+extern uint8_t last_mode[];      // render_dc.c
+void render_header_only(uint16_t texture_index);
+
+static inline void send_header(uint16_t texture) {
+	if (render_state.last_index != texture || render_state.cur_mode != last_mode[texture] || render_state.cull_dirty) {
+		render_header_only(texture);
+	}
+}
+
+static inline void send_vertices(const pvr_vertex_t *src, int n) {
+	for (int k = 0; k < n; k++) {
+		uint32_t *d = (uint32_t *)pvr_dr_target(dr_state);
+		const uint32_t *v = (const uint32_t *)&src[k];
+		d[0] = v[0];
+		d[1] = v[1];
+		d[2] = v[2];
+		d[3] = v[3];
+		d[4] = v[4];
+		d[5] = v[5];
+		d[6] = v[6];
+		d[7] = v[7];
+		pvr_dr_commit(d);
+	}
+}
+
+// Sends vs[0..3] (n = 4, a quad or a strip pair) or vs[0..2] (n = 3, a
+// triangle), as at step 17 (send 0) or 18a (send 1). A macro, not a function:
+// the compiler then makes the same code as with the calls written at each
+// place.
+#define SEND_POLYGON(texture, n) do { \
+	if (send == 0) { /* as at step 17 */ \
+		if ((n) == 4) { \
+			render_quad_projected(texture); \
+		} else { \
+			render_tri_projected(texture); \
+		} \
+	} else { \
+		send_header(texture); \
+		send_vertices(vs, (n)); \
+	} \
+} while (0)
+
+// pvr_dr_commit() without its "memory" clobber, which makes the compiler
+// reload after each vertex every value it kept in a register: this pref only
+// reads the 32 bytes written into the store queue, so they are written before.
+static inline __attribute__((always_inline)) void sq_commit(uint32_t *d) {
+	__asm__ __volatile__("pref @%0" : : "r"(d), "m"(*(const struct { uint32_t w[8]; } *)d));
+}
+
+// Step 18b: one vertex written straight into a store queue, the same 32 bytes
+// as a vertex of vs[]. st: copy of dr_state kept by the caller for the whole
+// polygon (dr_state itself would be read and written again after each store
+// into the queue, which the compiler cannot tell apart from it).
+static inline __attribute__((always_inline)) void send_vertex(pvr_dr_state_t *st, uint32_t flags, const vector_t *p, float u, float v, uint32_t argb, uint32_t oargb) {
+	uint32_t *d = (uint32_t *)pvr_dr_target(*st);
+	float *f = (float *)d;
+	d[0] = flags;
+	f[1] = p->x;
+	f[2] = p->y;
+	f[3] = p->z;
+	f[4] = u;
+	f[5] = v;
+	d[6] = argb;
+	d[7] = oargb;
+	sq_commit(d);
+}
+
+static const float uv_none[4] = {0, 0, 0, 0}; // polygons without texture
+
+// Step 18b: the vertices of a polygon entirely in front of the near plane,
+// with the same attributes as object_draw_projected_body() puts in vs[]
+// (offset color on the first vertex only, flags: the last one ends the strip).
+// u, v, argb: the polygon's own arrays (argb_step 0: one color for all the
+// vertices), chosen by the switch of the body, so that there is only one.
+static inline __attribute__((always_inline)) void send_polygon_direct(const vector_t *vertex, const int16_t *c, int quad, const float *u, const float *v, const uint32_t *argb, int argb_step, uint32_t oargb0) {
+	pvr_dr_state_t st = dr_state;
+	send_vertex(&st, PVR_CMD_VERTEX, &vertex[c[0]], u[0], v[0], argb[0], oargb0);
+	send_vertex(&st, PVR_CMD_VERTEX, &vertex[c[1]], u[1], v[1], argb[argb_step], 0);
+	if (quad) {
+		send_vertex(&st, PVR_CMD_VERTEX, &vertex[c[2]], u[2], v[2], argb[2 * argb_step], 0);
+		send_vertex(&st, PVR_CMD_VERTEX_EOL, &vertex[c[3]], u[3], v[3], argb[3 * argb_step], 0);
+	} else {
+		send_vertex(&st, PVR_CMD_VERTEX_EOL, &vertex[c[2]], u[2], v[2], argb[2 * argb_step], 0);
+	}
+	dr_state = st;
+}
+
+// render_set_cull_backface() and render_set_blend_mode() only when the state
+// changes (they do nothing otherwise): no call for most polygons
+static inline void set_cull(bool single, const int send) {
+	if (!DIRECT_ON || single != render_state.cull_en) {
+		render_set_cull_backface(single);
+	}
+}
+
+static inline void set_blend(render_blend_mode_t mode, const int send) {
+	if (!DIRECT_ON || mode != render_state.blend_mode) {
+		render_set_blend_mode(mode);
+	}
+}
+
+// -----------------------------------------------------------------------------
 // Split screen, objects drawn by object_draw_projected(): pairs of triangles
 // sent as one strip of 4 vertices v0, v1, v2, v3, that is the triangles
 // (v0, v1, v2) and (v1, v2, v3): the same 2 triangles, drawn in the same
@@ -870,7 +995,9 @@ enum {
 // beyond the far plane), when the colors of the shared side or the blend
 // modes differ (some objects change their colors during the race: droids,
 // ships, weapons), or for a glowing weapon (pad1 == 1000: offset color).
-static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const vector_t *vertex, const uint8_t *codes, pvr_vertex_t *vs) {
+// Always inlined, as the compiler does by itself in the game: the measurement
+// discs, whose object.c is bigger, then have the same code layout.
+static inline __attribute__((always_inline)) int strip_pair_draw(const GT3 *t1, int pair, bool single, const vector_t *vertex, const uint8_t *codes, pvr_vertex_t *vs, const int send) {
 	const GT3 *t2 = t1 + 1;
 	const int a = (pair >> 2) & 3; // corners of t1 that are v0, v1, v2
 	const int b = corner_next[a];
@@ -892,7 +1019,7 @@ static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const ve
 		return PAIR_ONE_BY_ONE;
 	}
 
-	render_set_blend_mode(blend_is_bright(t1->color[0]) ? RENDER_BLEND_BRIGHTBRIGHT : RENDER_BLEND_NORMAL);
+	set_blend(blend_is_bright(t1->color[0]) ? RENDER_BLEND_BRIGHTBRIGHT : RENDER_BLEND_NORMAL, send);
 
 	const vector_t *p0 = &vertex[i0];
 	const vector_t *p1 = &vertex[i1];
@@ -905,7 +1032,19 @@ static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const ve
 	}
 	// when only one of them faces away, the graphics chip throws it away
 
-	render_set_cull_backface(single);
+	set_cull(single, send);
+
+	if (VERTICES_DIRECT) {
+		// step 18b: straight into the store queues, vs[] untouched
+		send_header(t1->texture);
+		pvr_dr_state_t st = dr_state;
+		send_vertex(&st, PVR_CMD_VERTEX, p0, t1->u[a], t1->v[a], t1->color[a], a == 0);
+		send_vertex(&st, PVR_CMD_VERTEX, p1, t1->u[b], t1->v[b], t1->color[b], b == 0);
+		send_vertex(&st, PVR_CMD_VERTEX, p2, t1->u[c], t1->v[c], t1->color[c], c == 0);
+		send_vertex(&st, PVR_CMD_VERTEX_EOL, p3, t2->u[k], t2->v[k], t2->color[k], k == 0);
+		dr_state = st;
+		return PAIR_SENT;
+	}
 
 	set_position(&vs[0], p0);
 	set_position(&vs[1], p1);
@@ -931,16 +1070,16 @@ static inline int strip_pair_draw(const GT3 *t1, int pair, bool single, const ve
 	vs[2].oargb = (c == 0);
 	vs[3].oargb = (k == 0);
 
-	render_quad_projected(t1->texture);
+	SEND_POLYGON(t1->texture, 4);
 
 	vs[1].oargb = vs[2].oargb = vs[3].oargb = 0; // as everywhere else
 	return PAIR_SENT;
 }
 
 // mixed = 0: object_draw_projected ; mixed = 1: object_draw_mixed (see above).
-// Always inlined with a constant: two specialized functions, no test added to
-// the path of object_draw_projected.
-static inline __attribute__((always_inline)) void object_draw_projected_body(Object *object, mat4_t *mat, const int mixed) {
+// send: see DIRECT_ON. Always inlined with constants: specialized functions,
+// no test added to the path of object_draw_projected.
+static inline __attribute__((always_inline)) void object_draw_projected_body(Object *object, mat4_t *mat, const int mixed, const int send) {
 	// once projected: x, y on screen, z = 1/w
 	const vector_t *vertex = mixed ? mixed_vertices : object->xform;
 	const uint8_t *codes = vertex_codes;
@@ -960,6 +1099,11 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 
 	for (int i = 0; i < object->primitives_len; i++) {
 		const int16_t type = poly.primitive->type;
+		// the polygons are read in order: load the next ones into the cache
+		// while this one is handled (pref)
+		if (DIRECT_ON) {
+			__builtin_prefetch((const uint8_t *)poly.ptr + 64);
+		}
 
 		if (type < PRM_TYPE_F3 || type > PRM_TYPE_GT4) {
 			final_cull = true;
@@ -991,9 +1135,13 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 			}
 		}
 
+		// one copy of the loop: otherwise the compiler makes two, for objects
+		// with and without strip pairs (twice the code, for a code cache of
+		// 8 KB); this empty asm hides that pairs does not change
+		__asm__("" : "+r"(pairs));
 		if (pairs && pairs[i] && (!mixed || (gt3_in_front(poly.gt3, front) && gt3_in_front(poly.gt3 + 1, front)))) {
 			// this triangle and the next one, as a strip
-			const int done = strip_pair_draw(poly.gt3, pairs[i], single, vertex, codes, vs);
+			const int done = strip_pair_draw(poly.gt3, pairs[i], single, vertex, codes, vs, send);
 			if (done != PAIR_ONE_BY_ONE) {
 				if (done == PAIR_SENT) {
 					skipped_last = 0;
@@ -1018,27 +1166,32 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 		}
 
 		uint16_t texture;
-		uint32_t argb0; // color of the first vertex
+		const uint32_t *argb; // colors of the vertices (argb[0]: the first one)
+		int argb_step = 1;    // 0: one color for all the vertices
+		const float *u = uv_none; // texture coordinates (step 18b)
+		const float *v = uv_none;
+		uint32_t oargb0;      // offset color of the first vertex (step 18b)
 		switch (type) {
-		case PRM_TYPE_F3:  texture = RENDER_NO_TEXTURE; argb0 = poly.f3->color; break;
-		case PRM_TYPE_FT3: texture = poly.ft3->texture; argb0 = poly.ft3->color; break;
-		case PRM_TYPE_F4:  texture = RENDER_NO_TEXTURE; argb0 = poly.f4->color; break;
-		case PRM_TYPE_FT4: texture = poly.ft4->texture; argb0 = poly.ft4->color; break;
-		case PRM_TYPE_G3:  texture = RENDER_NO_TEXTURE; argb0 = poly.g3->color[0]; break;
-		case PRM_TYPE_GT3: texture = poly.gt3->texture; argb0 = poly.gt3->color[0]; break;
-		case PRM_TYPE_G4:  texture = RENDER_NO_TEXTURE; argb0 = poly.g4->color[0]; break;
-		default:           texture = poly.gt4->texture; argb0 = poly.gt4->color[0]; break;
+		case PRM_TYPE_F3:  texture = RENDER_NO_TEXTURE; argb = &poly.f3->color; argb_step = 0; oargb0 = 0; break;
+		case PRM_TYPE_FT3: texture = poly.ft3->texture; argb = &poly.ft3->color; argb_step = 0; u = poly.ft3->u; v = poly.ft3->v; oargb0 = (poly.ft3->pad1 == 1000 ? poly.ft3->color : 0); break;
+		case PRM_TYPE_F4:  texture = RENDER_NO_TEXTURE; argb = &poly.f4->color; argb_step = 0; oargb0 = 0; break;
+		case PRM_TYPE_FT4: texture = poly.ft4->texture; argb = &poly.ft4->color; argb_step = 0; u = poly.ft4->u; v = poly.ft4->v; oargb0 = 0; break;
+		case PRM_TYPE_G3:  texture = RENDER_NO_TEXTURE; argb = poly.g3->color; oargb0 = 1; break;
+		case PRM_TYPE_GT3: texture = poly.gt3->texture; argb = poly.gt3->color; u = poly.gt3->u; v = poly.gt3->v; oargb0 = (poly.gt3->pad1 == 1000 ? poly.gt3->color[0] : 1); break;
+		case PRM_TYPE_G4:  texture = RENDER_NO_TEXTURE; argb = poly.g4->color; oargb0 = 1; break;
+		default:           texture = poly.gt4->texture; argb = poly.gt4->color; u = poly.gt4->u; v = poly.gt4->v; oargb0 = 1; break;
 		}
+		const uint32_t argb0 = argb[0]; // color of the first vertex
 
 		if (!quad && all_front) {
 			// as render_tri_noxform_noclip() (render_tri_noxform() does it itself)
 			if ((argb0 & 0xff000000) < 0xff000000) {
 				if ((argb0 & 0xff000000) != 0x60000000)
-					render_set_blend_mode(RENDER_BLEND_BRIGHTBRIGHT);
+					set_blend(RENDER_BLEND_BRIGHTBRIGHT, send);
 				else
-					render_set_blend_mode(RENDER_BLEND_NORMAL);
+					set_blend(RENDER_BLEND_NORMAL, send);
 			} else {
-				render_set_blend_mode(RENDER_BLEND_NORMAL);
+				set_blend(RENDER_BLEND_NORMAL, send);
 			}
 		}
 
@@ -1061,7 +1214,17 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 			}
 		}
 
-		render_set_cull_backface(single);
+		set_cull(single, send);
+
+		if (VERTICES_DIRECT && all_front) {
+			// step 18b: the header, then the vertices written straight into
+			// the store queues (vs[] untouched)
+			send_header(texture);
+			send_polygon_direct(vertex, c, quad, u, v, argb, argb_step, oargb0);
+			skipped_last = 0;
+			poly.ptr += prm_size[type];
+			continue;
+		}
 
 		// the same vertex attributes as in object_draw(); a polygon that
 		// crosses the near plane keeps its clip coordinates
@@ -1148,10 +1311,8 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 			} else {
 				render_tri_noxform(texture, w);
 			}
-		} else if (quad) {
-			render_quad_projected(texture);
 		} else {
-			render_tri_projected(texture);
+			SEND_POLYGON(texture, quad ? 4 : 3);
 		}
 		skipped_last = 0;
 		poly.ptr += prm_size[type];
@@ -1165,12 +1326,48 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 }
 
 static void __attribute__((noinline)) object_draw_projected(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 0);
+	object_draw_projected_body(object, mat, 0, 2);
 }
 
 static void __attribute__((noinline)) object_draw_mixed(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 1);
+	object_draw_projected_body(object, mat, 1, 2);
 }
+
+#if MESURE_AUTO
+// Measurements (MESURE_AUTO, defined by the measurement patches): object_send
+// = 0 draws as at step 17, 1 as at step 18a, 2 as the game, to compare them.
+// Each way has its own functions: their code is the same as in a game that
+// only has that way (a test in the loop would mix the three ways in the 8 KB
+// code cache of the SH4).
+int object_send = 2;
+
+static void __attribute__((noinline)) object_draw_projected_17(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 0, 0);
+}
+
+static void __attribute__((noinline)) object_draw_mixed_17(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 1, 0);
+}
+
+static void __attribute__((noinline)) object_draw_projected_18a(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 0, 1);
+}
+
+static void __attribute__((noinline)) object_draw_mixed_18a(Object *object, mat4_t *mat) {
+	object_draw_projected_body(object, mat, 1, 1);
+}
+#define DRAW_SPLIT(name, object, mat) do { \
+	if (object_send == 0) { \
+		name##_17(object, mat); \
+	} else if (object_send == 1) { \
+		name##_18a(object, mat); \
+	} else { \
+		name(object, mat); \
+	} \
+} while (0)
+#else
+#define DRAW_SPLIT(name, object, mat) name(object, mat)
+#endif
 
 void object_draw(Object *object, mat4_t *mat) {
 	vector_t *vertex = object->xform;
@@ -1186,12 +1383,12 @@ void object_draw(Object *object, mat4_t *mat) {
 	if (g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
 		if (wtest) {
 			// split screen: vertices projected once each (see object_draw_projected)
-			object_draw_projected(object, mat);
+			DRAW_SPLIT(object_draw_projected, object, mat);
 			return;
 		}
 		if (!object_mixed_off) {
 			// split screen, object crossing the near plane (see object_draw_mixed)
-			object_draw_mixed(object, mat);
+			DRAW_SPLIT(object_draw_mixed, object, mat);
 			return;
 		}
 	}
