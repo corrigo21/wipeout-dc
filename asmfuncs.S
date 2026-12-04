@@ -1,5 +1,8 @@
 ! semblies
-.text
+! Step 19: in the section .sub0 (8 KB aligned, see CODE_DRAW in src/render.h):
+! xform_all_verts and fast_mat_apply run for every object drawn, memcpy32 for
+! every polygon of the track
+.section .sub0,"ax",@progbits
     .align 5
 .globl _xform_all_verts
     .type _xform_all_verts, @function

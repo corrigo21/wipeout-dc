@@ -213,7 +213,7 @@ static inline uint32_t np2(uint32_t v)
 	return v;
 }
 
-static void update_header(uint16_t texture_index) {
+static void CODE_DRAW update_header(uint16_t texture_index) {
 		uint32_t header1;
 		uint32_t header2;
 		uint32_t *hp = (uint32_t *)chdr[texture_index][0];
@@ -468,7 +468,8 @@ void render_set_viewport(int x, int y, int w, int h) {
 	render_state.last_index = 256;
 }
 
-static void frustum_update(void) {
+// once per view: apart, so that render_sphere_frustum stays small in the code cache
+static void __attribute__((noinline)) frustum_update(void) {
 	// M = vp_mat * view_mat, world space -> clip space (column major: the
 	// element at row r, column c is m[c * 4 + r])
 	float M[16];
@@ -504,7 +505,7 @@ static void frustum_update(void) {
 	frustum_dirty = 0;
 }
 
-int render_sphere_frustum(vec3_t center, float radius) {
+int CODE_DRAW render_sphere_frustum(vec3_t center, float radius) {
 	if (frustum_dirty) {
 		frustum_update();
 	}
@@ -526,7 +527,7 @@ int render_sphere_frustum(vec3_t center, float radius) {
 	return result;
 }
 
-void render_set_clip_free(int enabled) {
+void CODE_DRAW render_set_clip_free(int enabled) {
 	render_clip_free = enabled;
 }
 
@@ -718,7 +719,7 @@ void render_set_view_2d(void) {
 
 extern void fast_mat_apply(const matrix_t *mat);
 
-void render_set_model_mat(mat4_t *m) {
+void CODE_DRAW render_set_model_mat(mat4_t *m) {
 	mat_load_apply(&vp_mat.cols, &view_mat.cols);
 	fast_mat_apply(&m->cols);
 }
@@ -749,7 +750,7 @@ void render_set_screen_position(vec2_t pos) {
 	; //
 }
 
-void render_set_blend_mode(render_blend_mode_t new_mode) {
+void CODE_DRAW render_set_blend_mode(render_blend_mode_t new_mode) {
 	if (new_mode != render_state.blend_mode) {
 		render_state.blend_mode = new_mode;
 		render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
@@ -758,7 +759,7 @@ void render_set_blend_mode(render_blend_mode_t new_mode) {
 
 int cull_dirty = 0;
 
-void render_set_cull_backface(bool enabled) {
+void CODE_DRAW render_set_cull_backface(bool enabled) {
 	if (enabled != render_state.cull_en) {
 		render_state.cull_en = enabled;
 		render_state.cur_mode = RENDER_STATEMAP(render_state.dep_en,render_state.test_en,render_state.cull_en,render_state.blend_mode);
@@ -769,7 +770,7 @@ void render_set_cull_backface(bool enabled) {
 static float wout;
 #define cliplerp(__a, __b, __t) ((__a) + (((__b) - (__a))*(__t)))
 
-static void  __attribute__((noinline)) nearz_clip(pvr_vertex_t *v0, pvr_vertex_t *v1, pvr_vertex_t *outv, float w0, float w1) {
+static void  __attribute__((noinline)) CODE_CLIP nearz_clip(pvr_vertex_t *v0, pvr_vertex_t *v1, pvr_vertex_t *outv, float w0, float w1) {
 #if 0
 	const float d0 = w0 + v0->z;
 	const float d1 = w1 + v1->z;
@@ -1248,7 +1249,7 @@ static inline track_vertex_cache_t *track_vertex(int index) {
 // Same result as copying the 4 vertices of the face in vs[] and calling
 // render_quad(), but the 4 positions come from the shared vertices.
 // vertex_indices are the shared vertices of face_verts[0..3].
-void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices) {
+void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices) {
 	STAT_INC(faces_in);
 	track_vertex_cache_t *t0 = track_vertex(vertex_indices[0]);
 	track_vertex_cache_t *t1 = track_vertex(vertex_indices[1]);
@@ -1438,7 +1439,7 @@ tri_sendit:
 	pvr_prim(vs, sendverts * 32);
 }
 
-void  __attribute__((noinline)) render_quad_noxform(uint16_t texture_index, float *w) {
+void  __attribute__((noinline)) CODE_CLIP render_quad_noxform(uint16_t texture_index, float *w) {
 	// ((vs[0].z >= -w0) | ((vs[1].z >= -w1) << 1) | ((vs[2].z >= -w2) << 2) | ((vs[3].z >= -w3) << 3))
 	uint32_t vismask;
 	uint8_t cl0, cl1, cl2, cl3;
@@ -1700,7 +1701,7 @@ quad_sendit:
 	pvr_prim(vs, sendverts * 32);
 }
 
-void  __attribute__((noinline)) render_tri_noxform(uint16_t texture_index, float *w) {
+void  __attribute__((noinline)) CODE_CLIP render_tri_noxform(uint16_t texture_index, float *w) {
 	// ((vs[0].z >= -w0) | ((vs[1].z >= -w1) << 1) | ((vs[2].z >= -w2) << 2) | ((vs[3].z >= -w3) << 3));
 	uint32_t vismask;
 	uint8_t cl0, cl1, cl2;
@@ -2010,7 +2011,7 @@ void  __attribute__((noinline)) render_tri_noxform_noclip(uint16_t texture_index
 // coordinates and z becomes 1/w, exactly as perspdiv() does for each polygon
 // in render_quad_noxform_noclip(). The clip code has the same bits as there
 // (a bit is set when the vertex is inside of that side of the view).
-void render_project_vertices(vector_t *v, uint8_t *codes, int count) {
+void CODE_DRAW render_project_vertices(vector_t *v, uint8_t *codes, int count) {
 	for (int i = 0; i < count; i++) {
 		const float x = v[i].x;
 		const float y = v[i].y;
@@ -2040,7 +2041,7 @@ void render_project_vertices(vector_t *v, uint8_t *codes, int count) {
 // plane, with the test of render_quad_noxform() and render_tri_noxform(): a
 // polygon whose vertices are all in front is not clipped there, and its
 // vertices get the same projection as here.
-void render_project_vertices_mixed(const vector_t *in, vector_t *out, uint8_t *codes, uint8_t *front, int count) {
+void CODE_CLIP render_project_vertices_mixed(const vector_t *in, vector_t *out, uint8_t *codes, uint8_t *front, int count) {
 	for (int i = 0; i < count; i++) {
 		const float x = in[i].x;
 		const float y = in[i].y;
@@ -2105,7 +2106,7 @@ void __attribute__((noinline)) render_tri_projected(uint16_t texture_index) {
 // The header that sending a polygon of this texture would send, without the
 // polygon: leaves the graphics chip in the state it would be in if a skipped
 // back face had been sent (see object_draw_projected()).
-void render_header_only(uint16_t texture_index) {
+void CODE_DRAW render_header_only(uint16_t texture_index) {
 	projected_header(texture_index);
 }
 

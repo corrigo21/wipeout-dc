@@ -3,6 +3,18 @@
 
 #include "types.h"
 
+// Step 19: placement in the code cache of the SH4. It holds 8 KB of code and
+// is direct mapped: an address always takes the same place in it, the line
+// (address >> 5) & 255 (lines of 32 bytes). Two functions that run together
+// and take the same lines throw each other out at every call. The functions
+// of the drawing loops go in the sections .sub0 and .sub1 of the link script
+// of KallistiOS (shlelf.xc), each aligned on 8 KB: inside them, the place of a
+// function in the cache no longer depends on the size of the rest of the code
+// (measurement discs included); outils/cache_code.py checks that the
+// functions that run together do not overlap.
+#define CODE_DRAW __attribute__((section(".sub0"))) // decor, ships, droids, track (split screen)
+#define CODE_CLIP __attribute__((section(".sub1"))) // objects crossing the near plane, clipping
+
 typedef enum {
 	RENDER_BLEND_NORMAL,
 	RENDER_BLEND_LIGHTER,

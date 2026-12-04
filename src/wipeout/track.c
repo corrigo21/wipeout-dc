@@ -622,7 +622,7 @@ void track_draw_section_shared(section_t *section) {
 	}
 }
 
-void track_draw(camera_t *camera) {
+void CODE_DRAW track_draw(camera_t *camera) {
 	STAT_TRACK_BEGIN();
 	render_set_model_ident();
 

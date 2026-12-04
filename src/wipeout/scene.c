@@ -146,7 +146,7 @@ void scene_draw(camera_t *camera) {
 	scene_draw_objects(camera);
 }
 
-void scene_draw_objects(camera_t *camera) {
+void CODE_DRAW scene_draw_objects(camera_t *camera) {
 	// scenery/object draw distance for the ship of the current viewport
 	float drawdist = g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
 

@@ -1325,11 +1325,11 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 	render_set_cull_backface(final_cull);
 }
 
-static void __attribute__((noinline)) object_draw_projected(Object *object, mat4_t *mat) {
+static void __attribute__((noinline)) CODE_DRAW object_draw_projected(Object *object, mat4_t *mat) {
 	object_draw_projected_body(object, mat, 0, 2);
 }
 
-static void __attribute__((noinline)) object_draw_mixed(Object *object, mat4_t *mat) {
+static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object, mat4_t *mat) {
 	object_draw_projected_body(object, mat, 1, 2);
 }
 
@@ -1369,7 +1369,11 @@ static void __attribute__((noinline)) object_draw_mixed_18a(Object *object, mat4
 #define DRAW_SPLIT(name, object, mat) name(object, mat)
 #endif
 
-void object_draw(Object *object, mat4_t *mat) {
+// The drawing of one player, of the CLASSIC path and of the objects with too
+// many vertices: apart from object_draw() (step 19), so that the part of
+// object_draw() run for every object in split screen stays small in the code
+// cache.
+static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t *mat, int wtest) {
 	vector_t *vertex = object->xform;
 	Prm poly = {.primitive = object->primitives};
 	int primitives_len = object->primitives_len;
@@ -1378,20 +1382,6 @@ void object_draw(Object *object, mat4_t *mat) {
 	float *w = vars.ws;
 	pvr_vertex_t *vs = vars.evs;
 
-	render_set_model_mat(mat);
-	int wtest = xform_all_verts(object->xform, object->vertices, object->vertices_len);
-	if (g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
-		if (wtest) {
-			// split screen: vertices projected once each (see object_draw_projected)
-			DRAW_SPLIT(object_draw_projected, object, mat);
-			return;
-		}
-		if (!object_mixed_off) {
-			// split screen, object crossing the near plane (see object_draw_mixed)
-			DRAW_SPLIT(object_draw_mixed, object, mat);
-			return;
-		}
-	}
 	if (wtest) {
 		quadfunc = render_quad_noxform_noclip;
 		trifunc = render_tri_noxform_noclip;
@@ -1778,4 +1768,22 @@ void object_draw(Object *object, mat4_t *mat) {
 			break;
 		}
 	}
+}
+
+void CODE_DRAW object_draw(Object *object, mat4_t *mat) {
+	render_set_model_mat(mat);
+	int wtest = xform_all_verts(object->xform, object->vertices, object->vertices_len);
+	if (g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
+		if (wtest) {
+			// split screen: vertices projected once each (see object_draw_projected)
+			DRAW_SPLIT(object_draw_projected, object, mat);
+			return;
+		}
+		if (!object_mixed_off) {
+			// split screen, object crossing the near plane (see object_draw_mixed)
+			DRAW_SPLIT(object_draw_mixed, object, mat);
+			return;
+		}
+	}
+	object_draw_classic(object, mat, wtest);
 }
