@@ -626,6 +626,29 @@ void game_reset_championship(void) {
 	g.lives = NUM_LIVES;
 }
 
+// Step 21a: the logic of the race, before render_frame_prepare() (see
+// race_update_logic). A change of scene that it asks for waits for the next
+// image, as when it was done in race_update().
+static bool logic_before_frame = false;
+
+#if MESURE_AUTO
+// Measurements (MESURE_AUTO): 0 = logic after render_frame_prepare(), as
+// before step 21a, to compare. The game has no such test.
+int game_logic_early = 1;
+#endif
+
+void game_update_logic(void) {
+#if MESURE_AUTO
+	if (!game_logic_early) {
+		return;
+	}
+#endif
+	if (scene_next == GAME_SCENE_NONE && scene_current == GAME_SCENE_RACE) {
+		race_update_logic();
+		logic_before_frame = true;
+	}
+}
+
 void game_update(void) {
 	float frame_start_time = platform_now();
 
@@ -635,7 +658,7 @@ void game_update(void) {
 	}
 	ui_set_scale(scale);
 
-	if (scene_next != GAME_SCENE_NONE) {
+	if (scene_next != GAME_SCENE_NONE && !logic_before_frame) {
 		scene_current = scene_next;
 		scene_next = GAME_SCENE_NONE;
 		render_textures_reset(global_textures_len);
@@ -650,6 +673,7 @@ void game_update(void) {
 	if (scene_current != GAME_SCENE_NONE) {
 		game_scenes[scene_current].update();
 	}
+	logic_before_frame = false;
 
 	float now = platform_now();
 	g.frame_time = now - frame_start_time;

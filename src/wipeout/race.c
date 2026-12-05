@@ -254,7 +254,15 @@ static void race_menu_update(void) {
 	input_set_current_player(0);
 }
 
-void race_update(void) {
+// Step 21a: the logic of the race (pause, ships, droids, cameras, weapons,
+// particles, animated scenery) is done by game_update_logic() before
+// render_frame_prepare(), which waits until the graphics chip starts drawing
+// the previous image: the processor works during this wait instead of after it
+// (see SUIVI, step 21). race_update() does it itself when it was not done.
+static bool race_logic_done = false;
+
+void race_update_logic(void) {
+	race_logic_done = true;
 	if (is_paused) {
 		// The player who paused the race controls the pause
 		input_set_current_player(paused_by);
@@ -324,6 +332,13 @@ void race_update(void) {
 			input_set_current_player(0);
 		}
 	}
+}
+
+void race_update(void) {
+	if (!race_logic_done) {
+		race_update_logic();
+	}
+	race_logic_done = false;
 
 	g.render_pilot = g.pilot;
 	if (g.num_players > 1) {

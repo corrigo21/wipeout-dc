@@ -3,6 +3,7 @@
 
 void race_init(void);
 void race_update(void);
+void race_update_logic(void);
 void race_start(void);
 void race_restart(void);
 void race_pause(void);

@@ -368,5 +368,6 @@ void game_init(void);
 void game_set_scene(game_scene_t scene);
 void game_reset_championship(void);
 void game_update(void);
+void game_update_logic(void);
 
 #endif

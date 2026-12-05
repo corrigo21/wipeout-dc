@@ -47,6 +47,9 @@ void system_update(void) {
 		cycle_time -= 3600 * F_PI;
 	}
 
+	// step 21a: the logic of the race while the graphics chip may still be busy
+	game_update_logic();
+
 	render_frame_prepare();
 
 	game_update();
