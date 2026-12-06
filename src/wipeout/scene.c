@@ -360,7 +360,8 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 }
 
 #if MESURE_AUTO
-// Measurements: 1 = the loop over all the objects, as before step 23
+// Measurements: 1 = the loop over all the objects, as before step 23. Only
+// with MESURE_SCENE_OLD 1: it makes the drawing code bigger (code cache).
 int scene_cull_old = 0;
 #endif
 
@@ -386,7 +387,7 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	int keep = pass; // pass 1: keep the objects that are not opaque
 	int kept = 0;
 
-#if MESURE_AUTO
+#if MESURE_AUTO && MESURE_SCENE_OLD
 	if (scene_cull_old) {
 		vec3_t cam_pos = camera->position;
 		vec3_t cam_dir = camera_forward(camera);

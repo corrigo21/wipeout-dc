@@ -128,7 +128,9 @@ void render_header_only(uint16_t texture_index);
 // render_track_begin() before drawing the track in a view.
 void render_track_init(int vertex_count);
 void render_track_begin(const vec3_t *vertices);
-void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices);
+// next: 1 if the next face of the section follows (face_verts + 4,
+// vertex_indices + 4): its data is asked from memory in advance (step 24)
+void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices, int next);
 
 void render_frame_prepare(void);
 void render_frame_end(void);

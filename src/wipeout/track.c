@@ -11,6 +11,8 @@
 #include "object.h"
 #include "game.h"
 
+static void track_build_groups(void);
+
 void track_load(const char *base_path) {
 	// Load and assemble high res track tiles
 
@@ -83,6 +85,8 @@ void track_load(const char *base_path) {
 			face++;
 		}
 	}
+
+	track_build_groups();
 }
 
 ttf_t *track_load_tile_format(char *ttf_name) {
@@ -609,18 +613,201 @@ void track_draw_section(section_t *section) {
 }
 
 // Same as track_draw_section(), the faces use the shared vertices of the
-// track (see render_track_quad)
+// track (see render_track_quad). Step 24: the 128 bytes of the next face
+// and its 4 shared vertices are asked from memory while this one is drawn.
 void track_draw_section_shared(section_t *section) {
 	track_face_t *face = g.track.faces + section->face_start;
 	const uint16_t *vidx = g.track.face_vidx + (section->face_start << 2);
 	int16_t tstart = g.track.textures.start;
 
-	for (int16_t j = 0; j < section->face_count; j++) {
-		render_track_quad(tstart + face->texture, face->verts, vidx);
+	int16_t count = section->face_count;
+	for (int16_t j = 0; j < count; j++) {
+		render_track_quad(tstart + face->texture, face->verts, vidx, j + 1 < count);
 		face++;
 		vidx += 4;
 	}
 }
+
+// Step 24: the sections of the track are tested by groups of 16 sections that
+// follow each other (close to each other along the track), built when the
+// track is loaded. A group whose sections are all too far, all behind the
+// camera or all outside the view is skipped at once; the sections of the other
+// groups get the same tests as before, in the same order (backwards). The
+// centers and radii of the sections are copied into one small array (16
+// bytes each) instead of being read in the sections (48 bytes each, more than
+// the data cache for a whole track: read again from memory for each view).
+#define TRACK_SECTIONS_MAX 1024
+#define TRACK_GROUP_LEN 16
+#define TRACK_GROUPS_MAX (TRACK_SECTIONS_MAX / TRACK_GROUP_LEN)
+
+typedef struct {
+	float x, y, z, r; // center and radius of a section
+} track_sphere_t;
+
+typedef struct {
+	float x, y, z;   // center of the group (middle of the centers of its sections)
+	float spread;    // >= distance from the center to the center of each section
+	float reach;     // >= that distance + radius (test "behind the camera")
+	float frustum_r; // >= that distance + 1.75 * radius (test "outside the view")
+	int16_t first;   // sections first .. last
+	int16_t last;
+} track_group_t;
+
+static track_sphere_t __attribute__((aligned(32))) track_spheres[TRACK_SECTIONS_MAX];
+static track_group_t __attribute__((aligned(32))) track_groups[TRACK_GROUPS_MAX];
+static int track_groups_len;
+static int16_t track_seen[TRACK_SECTIONS_MAX];       // sections to draw for this view, in order
+static uint8_t track_seen_inside[TRACK_SECTIONS_MAX]; // 1 = completely inside of the view
+
+static void track_build_groups(void) {
+	int n = g.track.section_count;
+	error_if(n > TRACK_SECTIONS_MAX, "TRACK_SECTIONS_MAX reached");
+	for (int i = 0; i < n; i++) {
+		const section_t *s = &g.track.sections[i];
+		track_spheres[i] = (track_sphere_t){s->center.x, s->center.y, s->center.z, s->radius};
+	}
+
+	track_groups_len = 0;
+	for (int first = 0; first < n; first += TRACK_GROUP_LEN) {
+		int last = first + TRACK_GROUP_LEN - 1;
+		if (last >= n) {
+			last = n - 1;
+		}
+		float lo_x = track_spheres[first].x, hi_x = lo_x;
+		float lo_y = track_spheres[first].y, hi_y = lo_y;
+		float lo_z = track_spheres[first].z, hi_z = lo_z;
+		for (int i = first + 1; i <= last; i++) {
+			const track_sphere_t *t = &track_spheres[i];
+			if (t->x < lo_x) lo_x = t->x;
+			if (t->x > hi_x) hi_x = t->x;
+			if (t->y < lo_y) lo_y = t->y;
+			if (t->y > hi_y) hi_y = t->y;
+			if (t->z < lo_z) lo_z = t->z;
+			if (t->z > hi_z) hi_z = t->z;
+		}
+		track_group_t *gr = &track_groups[track_groups_len++];
+		gr->x = (lo_x + hi_x) * 0.5f;
+		gr->y = (lo_y + hi_y) * 0.5f;
+		gr->z = (lo_z + hi_z) * 0.5f;
+		float spread = 0, reach = 0, frustum_r = 0;
+		for (int i = first; i <= last; i++) {
+			const track_sphere_t *t = &track_spheres[i];
+			float dx = t->x - gr->x, dy = t->y - gr->y, dz = t->z - gr->z;
+			float d = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (d > spread) spread = d;
+			if (d + t->r > reach) reach = d + t->r;
+			if (d + t->r * 1.75f > frustum_r) frustum_r = d + t->r * 1.75f;
+		}
+		// margins: the tests of the groups must never skip a section that its
+		// own tests would keep (rounding, approximate square roots)
+		gr->spread = spread * 1.01f + 64.0f;
+		gr->reach = reach * 1.01f + 64.0f;
+		gr->frustum_r = frustum_r * 1.01f + 64.0f;
+		gr->first = first;
+		gr->last = last;
+	}
+}
+
+// Same test as render_sphere_frustum(): 0 = completely outside of the view,
+// 1 = crossing its border, 2 = completely inside
+static inline __attribute__((always_inline)) int track_sphere_in_view(const float (*planes)[4], vec3_t center, float radius) {
+	int result = 2;
+	for (int i = 0; i < 6; i++) {
+		float d =
+			planes[i][0] * center.x +
+			planes[i][1] * center.y +
+			planes[i][2] * center.z +
+			planes[i][3];
+		if (d < -radius) {
+			return 0;
+		}
+		if (d < radius) {
+			result = 1;
+		}
+	}
+	return result;
+}
+
+// Fills track_seen[] with the sections to draw, in drawing order (backwards,
+// as before: fixes some of the depth order issues with transparent track
+// surfaces), and returns their number. Called once per view before drawing:
+// it runs alone, so it does not need a place in the code cache shared with the
+// drawing code.
+static int __attribute__((noinline)) track_cull(camera_t *camera, float drawdist, int frustum) {
+	vec3_t cam_pos = camera->position;
+	vec3_t cam_dir = camera_forward(camera);
+	const float (*planes)[4] = render_frustum_planes();
+	float maxdist = sqrtf(drawdist) * 1.01f + 64.0f;
+	int seen = 0;
+
+	for (int k = track_groups_len - 1; k >= 0; k--) {
+		const track_group_t *gr = &track_groups[k];
+		vec3_t center = vec3(gr->x, gr->y, gr->z);
+		vec3_t diff = vec3_sub(cam_pos, center);
+		if (vec3_dot(diff, cam_dir) >= gr->reach) {
+			continue; // all behind the camera
+		}
+		if (sqrtf(vec_fipr(diff)) >= maxdist + gr->spread) {
+			continue; // all too far
+		}
+		if (frustum && track_sphere_in_view(planes, center, gr->frustum_r) == 0) {
+			continue; // all outside the view
+		}
+		for (int i = gr->last; i >= gr->first; i--) {
+			const track_sphere_t *t = &track_spheres[i];
+			vec3_t c = vec3(t->x, t->y, t->z);
+			vec3_t d = vec3_sub(cam_pos, c);
+			float cam_dot = vec3_dot(d, cam_dir);
+			float dist_sq = vec_fipr(d);
+			if (cam_dot < t->r && dist_sq < drawdist) {
+				int in_view = 2;
+				if (frustum) {
+					in_view = track_sphere_in_view(planes, c, t->r * 1.75f);
+					if (in_view == 0) {
+						continue;
+					}
+				}
+				track_seen[seen] = i;
+				track_seen_inside[seen] = (in_view == 2);
+				seen++;
+			}
+		}
+	}
+	return seen;
+}
+
+#if MESURE_AUTO
+// Measurements: 1 = all the sections tested one by one in the sections
+// themselves, as before step 24 (here before drawing, instead of while
+// drawing: the same memory reads and tests; one drawing loop for both ways,
+// so that the drawing code keeps the same place in the code cache)
+int track_cull_old = 0;
+
+static int __attribute__((noinline)) track_cull_all(camera_t *camera, float drawdist, int frustum) {
+	vec3_t cam_pos = camera->position;
+	vec3_t cam_dir = camera_forward(camera);
+	int seen = 0;
+	for (int32_t i = g.track.section_count - 1; i >= 0; i--) {
+		section_t *s = &g.track.sections[i];
+		vec3_t diff = vec3_sub(cam_pos, s->center);
+		float cam_dot = vec3_dot(diff, cam_dir);
+		float dist_sq = vec_fipr(diff);
+		if (cam_dot < s->radius && dist_sq < drawdist) {
+			int in_view = 2;
+			if (frustum) {
+				in_view = render_sphere_frustum(s->center, s->radius * 1.75f);
+				if (in_view == 0) {
+					continue;
+				}
+			}
+			track_seen[seen] = i;
+			track_seen_inside[seen] = (in_view == 2);
+			seen++;
+		}
+	}
+	return seen;
+}
+#endif
 
 void CODE_DRAW track_draw(camera_t *camera) {
 	STAT_TRACK_BEGIN();
@@ -632,48 +819,26 @@ void CODE_DRAW track_draw(camera_t *camera) {
 		render_track_begin(g.track.shared_vertices);
 	}
 
-	// Calculate the camera forward vector, so we can cull everything that's
-	// behind. Ideally we'd want to do a full frustum culling here.
-	vec3_t cam_pos = camera->position;
-	vec3_t cam_dir = camera_forward(camera);
-
 	// track draw dist for player ship current section
 	float drawdist = g.track.sections[g.ships[g.render_pilot].section_num].drawdist * draw_dist_factor_sq();
 
-	// iterate backwards, fixes some of the depth order/draw issues with transparent track surfaces
-	for(int32_t i = g.track.section_count-1; i >= 0; i--) {
-		section_t *s = &g.track.sections[i];
-		vec3_t diff = vec3_sub(cam_pos, s->center);
-		float cam_dot = vec3_dot(diff, cam_dir);
-		float dist_sq = vec_fipr(diff);
 
-		if (cam_dot < s->radius &&
-			dist_sq < drawdist
-		) {
-			if (optimized) {
-				// Split screen: skip the sections outside of the viewport and do not
-				// test the polygons of the ones completely inside. The radius is
-				// multiplied to be sure to enclose the whole section.
-				int in_view = render_sphere_frustum(s->center, s->radius * 1.75f);
-				if (in_view == 0) {
-					STAT_INC(sections_culled);
-					continue;
-				}
-#if RENDER_STATS & 1
-				if (in_view == 2) {
-					STAT_INC(sections_inside);
-				}
-				else {
-					STAT_INC(sections_partial);
-				}
+	// Split screen: the sections outside of the viewport are skipped, and the
+	// polygons of the ones completely inside are not tested
+#if MESURE_AUTO
+	int seen = track_cull_old ? track_cull_all(camera, drawdist, optimized) : track_cull(camera, drawdist, optimized);
+#else
+	int seen = track_cull(camera, drawdist, optimized);
 #endif
-				render_set_clip_free(in_view == 2);
-				track_draw_section_shared(s);
-				render_set_clip_free(0);
-			}
-			else {
-				track_draw_section(s);
-			}
+	for (int k = 0; k < seen; k++) {
+		section_t *s = &g.track.sections[track_seen[k]];
+		if (optimized) {
+			render_set_clip_free(track_seen_inside[k]);
+			track_draw_section_shared(s);
+			render_set_clip_free(0);
+		}
+		else {
+			track_draw_section(s);
 		}
 	}
 	STAT_TRACK_END(g.ships[g.render_pilot].player_index);

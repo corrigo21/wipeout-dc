@@ -1315,11 +1315,61 @@ static inline track_vertex_cache_t *track_vertex(int index) {
 	return t;
 }
 
+// pvr_dr_commit() without its "memory" clobber (as sq_commit() in object.c):
+// this pref only reads the 32 bytes written into the store queue
+static inline __attribute__((always_inline)) void track_sq_commit(uint32_t *d) {
+	__asm__ __volatile__("pref @%0" : : "r"(d), "m"(*(const struct { uint32_t w[8]; } *)d));
+}
+
+// Step 24: one vertex of a track face written straight into a store queue,
+// the same 32 bytes as vs[k] after memcpy32 and the positions (see below)
+static inline __attribute__((always_inline)) void track_send_vertex(pvr_dr_state_t *st, const pvr_vertex_t *src, const track_vertex_cache_t *t, uint32_t oargb) {
+	uint32_t *d = (uint32_t *)pvr_dr_target(*st);
+	const uint32_t *v = (const uint32_t *)src;
+	float *f = (float *)d;
+	d[0] = v[0];
+	f[1] = t->sx;
+	f[2] = t->sy;
+	f[3] = t->sz;
+	d[4] = v[4];
+	d[5] = v[5];
+	d[6] = v[6];
+	d[7] = oargb;
+	track_sq_commit(d);
+}
+
+#if MESURE_AUTO
+// Measurements: 1 = vertices copied into vs[] then sent, no data asked in
+// advance, as before step 24
+int render_track_old = 0;
+#endif
+
 // Same result as copying the 4 vertices of the face in vs[] and calling
 // render_quad(), but the 4 positions come from the shared vertices.
 // vertex_indices are the shared vertices of face_verts[0..3].
-void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices) {
+// Step 24: the vertices of the faces that need no clipping (and are not boost
+// or item pads) are written straight into the store queues, without being
+// copied into vs[] first, then from vs[] to the graphics chip: the same
+// bytes, in the same order. The data of the next face is asked in advance.
+void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices, int next) {
 	STAT_INC(faces_in);
+#if MESURE_AUTO
+	const int old = render_track_old;
+#else
+	const int old = 0;
+#endif
+	if (next && !old) {
+		const char *nv = (const char *)(face_verts + 4);
+		__builtin_prefetch(nv);
+		__builtin_prefetch(nv + 32);
+		__builtin_prefetch(nv + 64);
+		__builtin_prefetch(nv + 96);
+		__builtin_prefetch(&track_cache[vertex_indices[4]]);
+		__builtin_prefetch(&track_cache[vertex_indices[5]]);
+		__builtin_prefetch(&track_cache[vertex_indices[6]]);
+		__builtin_prefetch(&track_cache[vertex_indices[7]]);
+	}
+
 	track_vertex_cache_t *t0 = track_vertex(vertex_indices[0]);
 	track_vertex_cache_t *t1 = track_vertex(vertex_indices[1]);
 	track_vertex_cache_t *t2 = track_vertex(vertex_indices[2]);
@@ -1340,9 +1390,53 @@ void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *fac
 		}
 	}
 
+	int quad_is_pad = face_verts[0].oargb > 2;
+
+	if (!quad_is_pad) {
+		// the same header test as quad_send()
+		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
+			render_state.last_index = texture_index;
+			last_mode[texture_index] = render_state.cur_mode;
+			update_header(texture_index);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+		} else if (__builtin_expect(render_state.cull_dirty, 0)) {
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+			render_state.cull_dirty = 0;
+		}
+		STAT_INC(faces_sent);
+		STAT_QUAD_SENT();
+#if MESURE_AUTO
+		if (old) {
+			// as before step 24: copied into vs[], then from vs[] to the graphics chip
+			memcpy32(vs, face_verts, 128);
+			vs[0].oargb = 0;
+			vs[0].x = t0->sx;
+			vs[0].y = t0->sy;
+			vs[0].z = t0->sz;
+			vs[1].x = t1->sx;
+			vs[1].y = t1->sy;
+			vs[1].z = t1->sz;
+			vs[2].x = t2->sx;
+			vs[2].y = t2->sy;
+			vs[2].z = t2->sz;
+			vs[3].x = t3->sx;
+			vs[3].y = t3->sy;
+			vs[3].z = t3->sz;
+			ta_send(vs, 4);
+			return;
+		}
+#endif
+		pvr_dr_state_t st = dr_state;
+		track_send_vertex(&st, &face_verts[0], t0, 0);
+		track_send_vertex(&st, &face_verts[1], t1, face_verts[1].oargb);
+		track_send_vertex(&st, &face_verts[2], t2, face_verts[2].oargb);
+		track_send_vertex(&st, &face_verts[3], t3, face_verts[3].oargb);
+		dr_state = st;
+		return;
+	}
+
 	memcpy32(vs, face_verts, 128);
 
-	int quad_is_pad = vs[0].oargb > 2;
 	vs[0].oargb = 0;
 
 	vs[0].x = t0->sx;
