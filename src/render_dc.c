@@ -181,11 +181,12 @@ pvr_vertex_t __attribute__((aligned(32))) vs[5];
 // ta_send32 (asmfuncs.S), placed with the drawing functions in the code cache.
 void ta_send32(uint32_t *dest, const void *src, int n);
 #if MESURE_AUTO
-// Measurements (MESURE_AUTO): 1 = pvr_prim() as before step 20, to compare
+// Measurements (MESURE_AUTO): 1 = pvr_prim() as before step 20, to compare. Only
+// with MESURE_TA_PRIM 1: the test makes the drawing code bigger (code cache).
 int render_ta_prim = 0;
 #endif
 static inline __attribute__((always_inline)) void ta_send(const void *src, int n) {
-#if MESURE_AUTO
+#if MESURE_AUTO && MESURE_TA_PRIM
 	if (render_ta_prim) {
 		pvr_prim(src, n * 32);
 		return;
@@ -564,6 +565,13 @@ static void __attribute__((noinline)) frustum_update(void) {
 		frustum_planes[i][3] = d * inv;
 	}
 	frustum_dirty = 0;
+}
+
+const float (*render_frustum_planes(void))[4] {
+	if (frustum_dirty) {
+		frustum_update();
+	}
+	return (const float (*)[4])frustum_planes;
 }
 
 int CODE_DRAW render_sphere_frustum(vec3_t center, float radius) {

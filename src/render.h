@@ -96,6 +96,9 @@ int render_texture_has_transparency(uint16_t texture_index);
 // View frustum culling. Returns 0 if the sphere is completely outside of the
 // view, 1 if it crosses the border of the view, 2 if it is completely inside.
 int render_sphere_frustum(vec3_t center, float radius);
+// Step 23: the 6 planes of the view (a, b, c, d: a * x + b * y + c * z + d is
+// the distance to the plane, positive inside), up to date
+const float (*render_frustum_planes(void))[4];
 
 // When set, render_quad() skips its clipping tests (use it only for polygons
 // known to be completely inside of the view frustum).

@@ -20,6 +20,7 @@
 
 static Object *scene_objects;
 static void scene_find_opaque_objects(void);
+static void scene_build_cells(void);
 static Object *sky_object;
 static vec3_t sky_offset;
 
@@ -62,6 +63,7 @@ void scene_load(const char *base_path, float sky_y_offset) {
 	render_state.load_OP = 0;
 	sky_object = objects_load(get_path(base_path, "sky.prm") , sky_textures);
 	scene_find_opaque_objects();
+	scene_build_cells();
 	sky_offset = vec3(0, sky_y_offset, 0);
 
 	// Collect all objects that need to be updated each frame
@@ -183,6 +185,185 @@ static void scene_find_opaque_objects(void) {
 static Object *scene_kept[4][SCENE_KEPT_MAX];
 static int scene_kept_len[4];
 
+// Step 23: the objects of the scenery are tested by cells of a grid in the
+// horizontal plane (x, z), built when the circuit is loaded. A cell whose
+// objects are all too far, all behind the camera or all outside the view is
+// skipped at once; the objects of the other cells get the same tests as
+// before, and the visible objects are drawn in the order of the list, as
+// before. The positions and radii of the objects are copied into one small
+// array (16 bytes each) instead of being read in the objects, spread in
+// memory (two data cache misses per object and per view before).
+#define SCENE_OBJECTS_MAX 1024
+#define SCENE_CELLS_MAX 256
+#define SCENE_CELL_SIZE 32768.0f
+
+typedef struct {
+	float x, y, z, r; // origin and radius of an object
+} scene_sphere_t;
+
+typedef struct {
+	float x, y, z;   // center of the cell (middle of the origins of its objects)
+	float spread;    // >= distance from the center to the origin of each object
+	float reach;     // >= that distance + radius (test "behind the camera")
+	float frustum_r; // >= that distance + 1.75 * radius (test "outside the view")
+	uint16_t first;  // objects of the cell: scene_cell_objects[first .. first + len - 1],
+	uint16_t len;    // in the order of the list
+} scene_cell_t;
+
+static scene_sphere_t __attribute__((aligned(32))) scene_spheres[SCENE_OBJECTS_MAX];
+static Object *scene_object_at[SCENE_OBJECTS_MAX];
+static uint16_t scene_cell_objects[SCENE_OBJECTS_MAX];
+static scene_cell_t __attribute__((aligned(32))) scene_cells[SCENE_CELLS_MAX];
+static int scene_cells_len;
+static int scene_objects_len;
+static uint8_t scene_visible[SCENE_OBJECTS_MAX];
+static Object *scene_seen[SCENE_OBJECTS_MAX]; // visible objects of the view, in list order
+
+static void scene_build_cells(void) {
+	int n = 0;
+	float min_x = 0, max_x = 0, min_z = 0, max_z = 0;
+	for (Object *o = scene_objects; o; o = o->next) {
+		error_if(n >= SCENE_OBJECTS_MAX, "SCENE_OBJECTS_MAX reached");
+		scene_spheres[n] = (scene_sphere_t){o->origin.x, o->origin.y, o->origin.z, o->radius};
+		scene_object_at[n] = o;
+		if (n == 0 || o->origin.x < min_x) min_x = o->origin.x;
+		if (n == 0 || o->origin.x > max_x) max_x = o->origin.x;
+		if (n == 0 || o->origin.z < min_z) min_z = o->origin.z;
+		if (n == 0 || o->origin.z > max_z) max_z = o->origin.z;
+		n++;
+	}
+	scene_objects_len = n;
+
+	float size = SCENE_CELL_SIZE;
+	int nx, nz;
+	while (1) {
+		nx = (int)((max_x - min_x) / size) + 1;
+		nz = (int)((max_z - min_z) / size) + 1;
+		if (nx * nz <= SCENE_CELLS_MAX) {
+			break;
+		}
+		size *= 2.0f;
+	}
+
+	// cells in grid order, objects of each cell in list order
+	scene_cells_len = 0;
+	int k = 0;
+	for (int c = 0; c < nx * nz; c++) {
+		int first = k;
+		float lo_x = 0, hi_x = 0, lo_y = 0, hi_y = 0, lo_z = 0, hi_z = 0;
+		for (int i = 0; i < n; i++) {
+			const scene_sphere_t *s = &scene_spheres[i];
+			int cx = (int)((s->x - min_x) / size);
+			int cz = (int)((s->z - min_z) / size);
+			if (cx >= nx) cx = nx - 1;
+			if (cz >= nz) cz = nz - 1;
+			if (cz * nx + cx != c) {
+				continue;
+			}
+			if (k == first || s->x < lo_x) lo_x = s->x;
+			if (k == first || s->x > hi_x) hi_x = s->x;
+			if (k == first || s->y < lo_y) lo_y = s->y;
+			if (k == first || s->y > hi_y) hi_y = s->y;
+			if (k == first || s->z < lo_z) lo_z = s->z;
+			if (k == first || s->z > hi_z) hi_z = s->z;
+			scene_cell_objects[k++] = i;
+		}
+		if (k == first) {
+			continue;
+		}
+		scene_cell_t *cell = &scene_cells[scene_cells_len++];
+		cell->x = (lo_x + hi_x) * 0.5f;
+		cell->y = (lo_y + hi_y) * 0.5f;
+		cell->z = (lo_z + hi_z) * 0.5f;
+		float spread = 0, reach = 0, frustum_r = 0;
+		for (int j = first; j < k; j++) {
+			const scene_sphere_t *s = &scene_spheres[scene_cell_objects[j]];
+			float dx = s->x - cell->x, dy = s->y - cell->y, dz = s->z - cell->z;
+			float d = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (d > spread) spread = d;
+			if (d + s->r > reach) reach = d + s->r;
+			if (d + s->r * 1.75f > frustum_r) frustum_r = d + s->r * 1.75f;
+		}
+		// margins: the tests of the cells must never skip an object that
+		// its own tests would keep (rounding, approximate square roots)
+		cell->spread = spread * 1.01f + 64.0f;
+		cell->reach = reach * 1.01f + 64.0f;
+		cell->frustum_r = frustum_r * 1.01f + 64.0f;
+		cell->first = first;
+		cell->len = k - first;
+	}
+}
+
+// Same test as render_sphere_frustum() (0 = completely outside of the view)
+static inline __attribute__((always_inline)) int scene_sphere_in_view(const float (*planes)[4], vec3_t center, float radius) {
+	for (int i = 0; i < 6; i++) {
+		float d =
+			planes[i][0] * center.x +
+			planes[i][1] * center.y +
+			planes[i][2] * center.z +
+			planes[i][3];
+		if (d < -radius) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+// Fills scene_seen[] with the objects seen from camera, in list order, and
+// returns their number. Called once per view before drawing: it runs alone, so
+// it does not need a place in the code cache shared with the drawing code.
+static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist, int frustum) {
+	vec3_t cam_pos = camera->position;
+	vec3_t cam_dir = camera_forward(camera);
+	const float (*planes)[4] = render_frustum_planes();
+	float maxdist = sqrtf(drawdist) * 1.01f + 64.0f;
+
+	memset(scene_visible, 0, scene_objects_len);
+	for (int c = 0; c < scene_cells_len; c++) {
+		const scene_cell_t *cell = &scene_cells[c];
+		vec3_t center = vec3(cell->x, cell->y, cell->z);
+		vec3_t diff = vec3_sub(cam_pos, center);
+		if (vec3_dot(diff, cam_dir) >= cell->reach) {
+			continue; // all behind the camera
+		}
+		if (sqrtf(vec_fipr(diff)) >= maxdist + cell->spread) {
+			continue; // all too far
+		}
+		if (frustum && !scene_sphere_in_view(planes, center, cell->frustum_r)) {
+			continue; // all outside the view
+		}
+		const uint16_t *index = &scene_cell_objects[cell->first];
+		for (int j = 0; j < cell->len; j++) {
+			int i = index[j];
+			const scene_sphere_t *s = &scene_spheres[i];
+			vec3_t origin = vec3(s->x, s->y, s->z);
+			vec3_t odiff = vec3_sub(cam_pos, origin);
+			float cam_dot = vec3_dot(odiff, cam_dir);
+			float dist_sq = vec_fipr(odiff);
+			if (
+				cam_dot < s->r &&
+				dist_sq < drawdist &&
+				(!frustum || scene_sphere_in_view(planes, origin, s->r * 1.75f))
+			) {
+				scene_visible[i] = 1;
+			}
+		}
+	}
+
+	int seen = 0;
+	for (int i = 0; i < scene_objects_len; i++) {
+		if (scene_visible[i]) {
+			scene_seen[seen++] = scene_object_at[i];
+		}
+	}
+	return seen;
+}
+
+#if MESURE_AUTO
+// Measurements: 1 = the loop over all the objects, as before step 23
+int scene_cull_old = 0;
+#endif
+
 // Draws the objects of the scenery seen from camera. Pass 0: all of them (one
 // list). Split screen, step 22: pass 1 draws the opaque objects visible in
 // viewport view and keeps the others, pass 2 draws the ones kept. One function
@@ -200,32 +381,51 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	// scenery/object draw distance for the ship of the current viewport
 	float drawdist = g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
 
-	// Calculate the camera forward vector, so we can cull everything that's
-	// behind. In split screen, the objects outside the viewport are culled too.
-	vec3_t cam_pos = camera->position;
-	vec3_t cam_dir = camera_forward(camera);
+	// In split screen, the objects outside the viewport are culled too.
 	int frustum = pass || !(g.num_players < 2 || render_classic_path());
 	int keep = pass; // pass 1: keep the objects that are not opaque
-
 	int kept = 0;
-	for (Object *object = scene_objects; object; object = object->next) {
-		// one loop for the three passes: without this, the compiler would make
-		// a copy of the loop for each value of frustum and keep (code cache)
-		__asm__("" : "+r"(frustum), "+r"(keep));
-		vec3_t diff = vec3_sub(cam_pos, object->origin);
-		float cam_dot = vec3_dot(diff, cam_dir);
-		float dist_sq = vec_fipr(diff);
-		if (
-			cam_dot < object->radius &&
-			dist_sq < drawdist &&
-			(!frustum || render_sphere_frustum(object->origin, object->radius * 1.75f))
-		) {
-			if (!keep || object->opaque) {
-				object_draw(object, object->mat);
+
+#if MESURE_AUTO
+	if (scene_cull_old) {
+		vec3_t cam_pos = camera->position;
+		vec3_t cam_dir = camera_forward(camera);
+		for (Object *object = scene_objects; object; object = object->next) {
+			__asm__("" : "+r"(frustum), "+r"(keep));
+			vec3_t diff = vec3_sub(cam_pos, object->origin);
+			float cam_dot = vec3_dot(diff, cam_dir);
+			float dist_sq = vec_fipr(diff);
+			if (
+				cam_dot < object->radius &&
+				dist_sq < drawdist &&
+				(!frustum || render_sphere_frustum(object->origin, object->radius * 1.75f))
+			) {
+				if (!keep || object->opaque) {
+					object_draw(object, object->mat);
+				}
+				else if (kept < SCENE_KEPT_MAX) {
+					scene_kept[view][kept++] = object;
+				}
 			}
-			else if (kept < SCENE_KEPT_MAX) {
-				scene_kept[view][kept++] = object;
-			}
+		}
+		if (pass) {
+			scene_kept_len[view] = kept;
+		}
+		return;
+	}
+#endif
+
+	int seen = scene_cull(camera, drawdist, frustum);
+	for (int i = 0; i < seen; i++) {
+		// one loop for the passes: without this, the compiler would make a
+		// copy of the loop for each value of keep (code cache)
+		__asm__("" : "+r"(keep));
+		Object *object = scene_seen[i];
+		if (!keep || object->opaque) {
+			object_draw(object, object->mat);
+		}
+		else if (kept < SCENE_KEPT_MAX) {
+			scene_kept[view][kept++] = object;
 		}
 	}
 	if (pass) {
