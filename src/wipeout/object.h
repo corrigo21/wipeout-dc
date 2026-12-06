@@ -369,6 +369,10 @@ typedef struct Object {
 	// split screen: pairs of triangles sent as one strip, NULL if none
 	// (see object_find_strip_pairs() in object.c)
 	uint8_t *strip_pairs;
+
+	// step 22: 1 = no sprite and no texture with transparent texels: drawn in
+	// the opaque list in split screen (see scene_draw_objects_split)
+	uint8_t opaque;
 }  Object;
 
 typedef union Prm {

@@ -173,7 +173,8 @@ void ui_draw_time(float time, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 	ui_draw_text(text_buffer, pos, size, color);
 }
 
-void CODE_HUD ui_draw_number(int num, vec2i_t pos, ui_text_size_t size, rgba_t color) {
+// (not in .sub2 since step 22: once per number, the zone of the HUD is full)
+void ui_draw_number(int num, vec2i_t pos, ui_text_size_t size, rgba_t color) {
 	char text_buffer[16];
 	text_buffer[15] = '\0';
 

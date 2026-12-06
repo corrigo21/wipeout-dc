@@ -88,6 +88,10 @@ vec2i_t render_size(void);
 void render_set_viewport(int x, int y, int w, int h);
 void render_reset_viewport(void);
 void render_begin_transparent_list(void);
+// step 22: headers sent as opaque ones (opaque list), and textures that must
+// stay in the transparent list
+void render_set_op(int op);
+int render_texture_has_transparency(uint16_t texture_index);
 
 // View frustum culling. Returns 0 if the sphere is completely outside of the
 // view, 1 if it crosses the border of the view, 2 if it is completely inside.

@@ -19,6 +19,7 @@
 #define SCENE_STANDS_MAX 20
 
 static Object *scene_objects;
+static void scene_find_opaque_objects(void);
 static Object *sky_object;
 static vec3_t sky_offset;
 
@@ -60,6 +61,7 @@ void scene_load(const char *base_path, float sky_y_offset) {
 	texture_list_t sky_textures = image_get_compressed_textures(get_path(base_path, "sky.cmp"));
 	render_state.load_OP = 0;
 	sky_object = objects_load(get_path(base_path, "sky.prm") , sky_textures);
+	scene_find_opaque_objects();
 	sky_offset = vec3(0, sky_y_offset, 0);
 
 	// Collect all objects that need to be updated each frame
@@ -146,32 +148,93 @@ void scene_draw(camera_t *camera) {
 	scene_draw_objects(camera);
 }
 
-void CODE_DRAW scene_draw_objects(camera_t *camera) {
+// Step 22: an object of the scenery is opaque if it has no sprite and none of
+// its textures has a transparent texel (the colors of the scenery are all
+// opaque). 81 to 100 % of the polygons of the scenery, depending on the circuit.
+static void scene_find_opaque_objects(void) {
+	for (Object *o = scene_objects; o; o = o->next) {
+		int opaque = 1;
+		Prm poly = {.primitive = o->primitives};
+		for (int i = 0; i < o->primitives_len && opaque; i++) {
+			int16_t tex = -1;
+			int size = 0;
+			switch (poly.primitive->type) {
+			case PRM_TYPE_F3:  size = sizeof(F3); break;
+			case PRM_TYPE_F4:  size = sizeof(F4); break;
+			case PRM_TYPE_G3:  size = sizeof(G3); break;
+			case PRM_TYPE_G4:  size = sizeof(G4); break;
+			case PRM_TYPE_FT3: size = sizeof(FT3); tex = poly.ft3->texture; break;
+			case PRM_TYPE_FT4: size = sizeof(FT4); tex = poly.ft4->texture; break;
+			case PRM_TYPE_GT3: size = sizeof(GT3); tex = poly.gt3->texture; break;
+			case PRM_TYPE_GT4: size = sizeof(GT4); tex = poly.gt4->texture; break;
+			default: opaque = 0; break; // sprites and anything else: transparent list
+			}
+			if (tex >= 0 && render_texture_has_transparency(tex)) {
+				opaque = 0;
+			}
+			poly.ptr += size;
+		}
+		o->opaque = opaque;
+	}
+}
+
+// Step 22: objects kept by pass 1 of scene_draw_objects_split for pass 2
+#define SCENE_KEPT_MAX 512
+static Object *scene_kept[4][SCENE_KEPT_MAX];
+static int scene_kept_len[4];
+
+// Draws the objects of the scenery seen from camera. Pass 0: all of them (one
+// list). Split screen, step 22: pass 1 draws the opaque objects visible in
+// viewport view and keeps the others, pass 2 draws the ones kept. One function
+// for the three, so that the code of the scenery loop stays small in the
+// instruction cache (CODE_DRAW).
+void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
+	if (pass == 2) {
+		for (int i = 0; i < scene_kept_len[view]; i++) {
+			Object *object = scene_kept[view][i];
+			object_draw(object, object->mat);
+		}
+		return;
+	}
+
 	// scenery/object draw distance for the ship of the current viewport
 	float drawdist = g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
 
 	// Calculate the camera forward vector, so we can cull everything that's
-	// behind. Ideally we'd want to do a full frustum culling here. FIXME.
+	// behind. In split screen, the objects outside the viewport are culled too.
 	vec3_t cam_pos = camera->position;
 	vec3_t cam_dir = camera_forward(camera);
+	int frustum = pass || !(g.num_players < 2 || render_classic_path());
+	int keep = pass; // pass 1: keep the objects that are not opaque
 
-	Object *object = scene_objects;
-	//irq_disable();
-	while (object) {
+	int kept = 0;
+	for (Object *object = scene_objects; object; object = object->next) {
+		// one loop for the three passes: without this, the compiler would make
+		// a copy of the loop for each value of frustum and keep (code cache)
+		__asm__("" : "+r"(frustum), "+r"(keep));
 		vec3_t diff = vec3_sub(cam_pos, object->origin);
 		float cam_dot = vec3_dot(diff, cam_dir);
 		float dist_sq = vec_fipr(diff);
 		if (
 			cam_dot < object->radius &&
 			dist_sq < drawdist &&
-			(g.num_players < 2 || render_classic_path() || render_sphere_frustum(object->origin, object->radius * 1.75f))
+			(!frustum || render_sphere_frustum(object->origin, object->radius * 1.75f))
 		) {
-			object_draw(object, object->mat);
+			if (!keep || object->opaque) {
+				object_draw(object, object->mat);
+			}
+			else if (kept < SCENE_KEPT_MAX) {
+				scene_kept[view][kept++] = object;
+			}
 		}
-
-		object = object->next;
 	}
-	//irq_enable();
+	if (pass) {
+		scene_kept_len[view] = kept;
+	}
+}
+
+void scene_draw_objects(camera_t *camera) {
+	scene_draw_objects_split(camera, 0, 0);
 }
 
 void scene_set_start_booms(int light_index) {

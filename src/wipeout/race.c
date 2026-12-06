@@ -162,17 +162,32 @@ static void race_stats_overlay(void) {
 }
 #endif
 
+// Step 22: 1 = the opaque objects of the scenery are drawn in the opaque list
+// (pass 1), the others in the transparent list as before. Measurements
+// (MESURE_AUTO): 0 = everything in the transparent list, to compare.
+int race_opaque_scene = 1;
+
 static void race_draw_split(void) {
 	int x, y, w, h;
+	const int opaque_scene = race_opaque_scene && !render_classic_path();
 
-	// Pass 1, opaque list: the sky of every viewport
+	// Pass 1, opaque list: the sky of every viewport, and (step 22) its opaque
+	// objects of the scenery
 	for (int p = 0; p < g.num_players; p++) {
 		race_viewport_rect(p, &x, &y, &w, &h);
 		render_set_viewport(x, y, w, h);
 
 		camera_t *camera = camera_of_player(p);
+		g.render_pilot = g.human_pilot[p];
 		render_set_view(camera->position, camera->angle);
 		scene_draw_sky(camera);
+
+		if (opaque_scene) {
+			render_set_view(camera->position, camera->angle);
+			render_set_op(1);
+			scene_draw_objects_split(camera, p, 1);
+			render_set_op(0);
+		}
 	}
 
 	// Pass 2, transparent list: everything else, viewport by viewport
@@ -188,7 +203,12 @@ static void race_draw_split(void) {
 
 		render_set_view(camera->position, camera->angle);
 
-		scene_draw_objects(camera);
+		if (opaque_scene) {
+			scene_draw_objects_split(camera, p, 2); // the objects kept by pass 1
+		}
+		else {
+			scene_draw_objects(camera);
+		}
 
 		render_set_cull_backface(false);
 		track_draw(camera);

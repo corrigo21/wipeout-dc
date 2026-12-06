@@ -193,6 +193,48 @@ static inline __attribute__((always_inline)) void ta_send(const void *src, int n
 #endif
 	ta_send32(SQ_MASK_DEST(PVR_TA_INPUT), src, n);
 }
+
+// Step 22: the opaque objects of the scenery are drawn in the opaque list (see
+// race_draw_split): the graphics chip only shades the visible surface there,
+// instead of every layer of the transparent list. While render_op is 1, the
+// polygon headers (compiled for the transparent list) are sent turned into
+// opaque ones: list type OP, no blending, alpha of the texture ignored (these
+// textures have no transparent texel: see render_texture_has_transparency).
+int render_op = 0;
+static pvr_poly_hdr_t __attribute__((aligned(32))) op_hdr;
+
+static inline __attribute__((always_inline)) void hdr_send(const pvr_poly_hdr_t *h) {
+	if (__builtin_expect(render_op, 0)) {
+		const uint32_t *src = (const uint32_t *)h;
+		uint32_t *d = (uint32_t *)&op_hdr;
+		d[0] = (src[0] & ~PVR_TA_CMD_TYPE_MASK) | (PVR_LIST_OP_POLY << PVR_TA_CMD_TYPE_SHIFT);
+		d[1] = src[1];
+		d[2] = (src[2] & ~(PVR_TA_PM2_SRCBLEND_MASK | PVR_TA_PM2_DSTBLEND_MASK | PVR_TA_PM2_ALPHA_MASK | PVR_TA_PM2_TXRALPHA_MASK))
+			| (PVR_BLEND_ONE << PVR_TA_PM2_SRCBLEND_SHIFT) | (PVR_BLEND_ZERO << PVR_TA_PM2_DSTBLEND_SHIFT)
+			| (PVR_ALPHA_DISABLE << PVR_TA_PM2_ALPHA_SHIFT) | (PVR_TXRALPHA_DISABLE << PVR_TA_PM2_TXRALPHA_SHIFT);
+		d[3] = src[3];
+		d[4] = src[4];
+		d[5] = src[5];
+		d[6] = src[6];
+		d[7] = src[7];
+		ta_send(d, 1);
+	} else {
+		ta_send(h, 1);
+	}
+}
+
+void render_set_op(int op) {
+	render_op = op;
+	render_state.last_index = 256; // the next polygon sends its header again
+}
+
+// Step 22: textures with at least one transparent texel (alpha 0: black of the
+// PlayStation), which must stay in the transparent list
+static uint8_t texture_transparent[TEXTURES_MAX];
+
+int render_texture_has_transparency(uint16_t texture_index) {
+	return texture_index < TEXTURES_MAX && texture_transparent[texture_index];
+}
 void __attribute__((aligned(32))) *ptrs[TEXTURES_MAX] = {0};
 uint8_t __attribute__((aligned(32))) last_mode[TEXTURES_MAX] = {0};
 
@@ -894,9 +936,9 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 
 			update_header(texture_index);
 
-			ta_send(chdr[texture_index][render_state.cull_en], 1);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 		} else if (__builtin_expect(render_state.cull_dirty,0)) {
-			ta_send(chdr[texture_index][render_state.cull_en], 1);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 			render_state.cull_dirty = 0;
 		}
@@ -913,7 +955,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		last_mode[texture_index] = render_state.cur_mode;
 		update_header(texture_index);
 
-		ta_send(chdr[texture_index][render_state.cull_en], 1);
+		hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		ta_send(vs, sendverts);
 
@@ -923,7 +965,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		last_mode[texture_index] = render_state.cur_mode;
 		update_header(texture_index);
 
-		ta_send(chdr[texture_index][render_state.cull_en], 1);
+		hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		// slight offset up and toward near plane
 		for (int i=0;i<sendverts;i++) {
@@ -1443,14 +1485,14 @@ tri_sendit:
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		cull_dirty = 0;
 	}
@@ -1705,14 +1747,14 @@ quad_sendit:
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		cull_dirty = 0;
 	}
@@ -1868,14 +1910,14 @@ tri_sendit:
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(render_state.cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		render_state.cull_dirty = 0;
 	}
@@ -1935,14 +1977,14 @@ void __attribute__((noinline)) render_quad_noxform_noclip(uint16_t texture_index
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(render_state.cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		render_state.cull_dirty = 0;
 	}
@@ -2005,14 +2047,14 @@ void  __attribute__((noinline)) render_tri_noxform_noclip(uint16_t texture_index
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(render_state.cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			pvr_prim(&chdr_notex[render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			pvr_prim(chdr[texture_index][render_state.cull_en], sizeof(pvr_poly_hdr_t));
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		render_state.cull_dirty = 0;
 	}
@@ -2098,14 +2140,14 @@ static inline void projected_header(uint16_t texture_index) {
 		update_header(texture_index);
 
 		if(__builtin_expect(notex,0))
-			ta_send(&chdr_notex[render_state.cull_en], 1);
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			ta_send(chdr[texture_index][render_state.cull_en], 1);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 	} else if (__builtin_expect(render_state.cull_dirty,0)) {
 		if(__builtin_expect(notex,0))
-			ta_send(&chdr_notex[render_state.cull_en], 1);
+			hdr_send(&chdr_notex[render_state.cull_en]);
 		else
-			ta_send(chdr[texture_index][render_state.cull_en], 1);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
 
 		render_state.cull_dirty = 0;
 	}
@@ -2248,6 +2290,19 @@ extern int is_sky;
 
 uint16_t render_texture_create(uint32_t tw, uint32_t th, uint16_t *pixels) {
 	uint16_t texture_index = textures_len++;
+
+	// step 22: any transparent texel (alpha bit 0)?
+	if (texture_index < TEXTURES_MAX) {
+		texture_transparent[texture_index] = 0;
+		if (pixels) {
+			for (uint32_t i = 0; i < tw * th; i++) {
+				if (!(pixels[i] & 0x8000)) {
+					texture_transparent[texture_index] = 1;
+					break;
+				}
+			}
+		}
+	}
 
 	if (texture_index != 0) {
 		int wp2 = np2(tw);
