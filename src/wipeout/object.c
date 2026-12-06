@@ -728,7 +728,7 @@ static uint8_t vertex_codes[PROJECTED_MAX_VERTICES];
 // (render_quad_noxform, render_tri_noxform), the slowest path. Now
 // (object_draw_mixed): each vertex is projected once into mixed_vertices
 // (render_project_vertices_mixed), the clip coordinates staying in
-// object->xform. Then, for each polygon:
+// the transformed vertices (xform). Then, for each polygon:
 //  - all its vertices behind the near plane, or all outside of one side of
 //    the view: skipped, as the clipping functions would do;
 //  - all its vertices in front of the near plane: drawn as in
@@ -1079,9 +1079,9 @@ static inline __attribute__((always_inline)) int strip_pair_draw(const GT3 *t1, 
 // mixed = 0: object_draw_projected ; mixed = 1: object_draw_mixed (see above).
 // send: see DIRECT_ON. Always inlined with constants: specialized functions,
 // no test added to the path of object_draw_projected.
-static inline __attribute__((always_inline)) void object_draw_projected_body(Object *object, mat4_t *mat, const int mixed, const int send) {
+static inline __attribute__((always_inline)) void object_draw_projected_body(Object *object, mat4_t *mat, vector_t *xform, const int mixed, const int send) {
 	// once projected: x, y on screen, z = 1/w
-	const vector_t *vertex = mixed ? mixed_vertices : object->xform;
+	const vector_t *vertex = mixed ? mixed_vertices : xform;
 	const uint8_t *codes = vertex_codes;
 	const uint8_t *front = vertex_front;
 	const uint8_t *pairs = object->strip_pairs;
@@ -1092,9 +1092,9 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 	uint16_t skipped_texture = 0;
 
 	if (mixed) {
-		render_project_vertices_mixed(object->xform, mixed_vertices, vertex_codes, vertex_front, object->vertices_len);
+		render_project_vertices_mixed(xform, mixed_vertices, vertex_codes, vertex_front, object->vertices_len);
 	} else {
-		render_project_vertices(object->xform, vertex_codes, object->vertices_len);
+		render_project_vertices(xform, vertex_codes, object->vertices_len);
 	}
 
 	for (int i = 0; i < object->primitives_len; i++) {
@@ -1228,7 +1228,7 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 
 		// the same vertex attributes as in object_draw(); a polygon that
 		// crosses the near plane keeps its clip coordinates
-		const vector_t *pos = all_front ? vertex : object->xform;
+		const vector_t *pos = all_front ? vertex : xform;
 		set_position(&vs[0], &pos[c[0]]);
 		set_position(&vs[1], &pos[c[1]]);
 		set_position(&vs[2], &pos[c[2]]);
@@ -1302,11 +1302,11 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 		if (!all_front) {
 			// crosses the near plane: clipped, as before
 			float *w = vars.ws;
-			w[0] = object->xform[c[0]].w;
-			w[1] = object->xform[c[1]].w;
-			w[2] = object->xform[c[2]].w;
+			w[0] = xform[c[0]].w;
+			w[1] = xform[c[1]].w;
+			w[2] = xform[c[2]].w;
 			if (quad) {
-				w[3] = object->xform[c[3]].w;
+				w[3] = xform[c[3]].w;
 				render_quad_noxform(texture, w);
 			} else {
 				render_tri_noxform(texture, w);
@@ -1325,12 +1325,12 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 	render_set_cull_backface(final_cull);
 }
 
-static void __attribute__((noinline)) CODE_DRAW object_draw_projected(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 0, 2);
+static void __attribute__((noinline)) CODE_DRAW object_draw_projected(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 0, 2);
 }
 
-static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 1, 2);
+static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 1, 2);
 }
 
 #if MESURE_AUTO
@@ -1341,40 +1341,40 @@ static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object
 // code cache of the SH4).
 int object_send = 2;
 
-static void __attribute__((noinline)) object_draw_projected_17(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 0, 0);
+static void __attribute__((noinline)) object_draw_projected_17(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 0, 0);
 }
 
-static void __attribute__((noinline)) object_draw_mixed_17(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 1, 0);
+static void __attribute__((noinline)) object_draw_mixed_17(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 1, 0);
 }
 
-static void __attribute__((noinline)) object_draw_projected_18a(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 0, 1);
+static void __attribute__((noinline)) object_draw_projected_18a(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 0, 1);
 }
 
-static void __attribute__((noinline)) object_draw_mixed_18a(Object *object, mat4_t *mat) {
-	object_draw_projected_body(object, mat, 1, 1);
+static void __attribute__((noinline)) object_draw_mixed_18a(Object *object, mat4_t *mat, vector_t *xform) {
+	object_draw_projected_body(object, mat, xform, 1, 1);
 }
-#define DRAW_SPLIT(name, object, mat) do { \
+#define DRAW_SPLIT(name, object, mat, xform) do { \
 	if (object_send == 0) { \
-		name##_17(object, mat); \
+		name##_17(object, mat, xform); \
 	} else if (object_send == 1) { \
-		name##_18a(object, mat); \
+		name##_18a(object, mat, xform); \
 	} else { \
-		name(object, mat); \
+		name(object, mat, xform); \
 	} \
 } while (0)
 #else
-#define DRAW_SPLIT(name, object, mat) name(object, mat)
+#define DRAW_SPLIT(name, object, mat, xform) name(object, mat, xform)
 #endif
 
 // The drawing of one player, of the CLASSIC path and of the objects with too
 // many vertices: apart from object_draw() (step 19), so that the part of
 // object_draw() run for every object in split screen stays small in the code
 // cache.
-static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t *mat, int wtest) {
-	vector_t *vertex = object->xform;
+static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t *mat, vector_t *xform, int wtest) {
+	vector_t *vertex = xform;
 	Prm poly = {.primitive = object->primitives};
 	int primitives_len = object->primitives_len;
 
@@ -1441,9 +1441,9 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[2].argb = poly.gt3->color[2];
 			//vs[2].oargb = (poly.gt3->pad1 ? poly.gt3->color[2] : 1);
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
 
 			trifunc(poly.gt3->texture, w);
 			poly.gt3 += 1;
@@ -1491,10 +1491,10 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[3].argb = poly.gt4->color[3];
 			//vs[3].oargb = 1;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
-			w[3] = object->xform[coord3].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
+			w[3] = xform[coord3].w;
 
 			quadfunc(poly.gt4->texture, w);
 
@@ -1535,9 +1535,9 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[2].argb = argb;
 			//vs[2].oargb = oargb;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
 
 			trifunc(poly.ft3->texture, w);
 
@@ -1588,10 +1588,10 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[3].argb = argb;
 			//vs[3].oargb = 0;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
-			w[3] = object->xform[coord3].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
+			w[3] = xform[coord3].w;
 
 			quadfunc(poly.ft4->texture, w);
 
@@ -1624,9 +1624,9 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[2].argb = poly.g3->color[2];
 			//vs[2].oargb = 1;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
 
 			trifunc(RENDER_NO_TEXTURE, w);
 
@@ -1667,10 +1667,10 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[3].argb = poly.g4->color[3];
 			//vs[3].oargb = 1;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
-			w[3] = object->xform[coord3].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
+			w[3] = xform[coord3].w;
 
 			quadfunc(RENDER_NO_TEXTURE, w);
 
@@ -1704,9 +1704,9 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[2].argb = argb;
 			//vs[2].oargb = 0;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
 
 			trifunc(RENDER_NO_TEXTURE, w);
 
@@ -1748,10 +1748,10 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 			vs[3].argb = argb;
 			//vs[3].oargb = 0;
 
-			w[0] = object->xform[coord0].w;
-			w[1] = object->xform[coord1].w;
-			w[2] = object->xform[coord2].w;
-			w[3] = object->xform[coord3].w;
+			w[0] = xform[coord0].w;
+			w[1] = xform[coord1].w;
+			w[2] = xform[coord2].w;
+			w[3] = xform[coord3].w;
 
 			quadfunc(RENDER_NO_TEXTURE, w);
 
@@ -1770,20 +1770,37 @@ static void __attribute__((noinline)) object_draw_classic(Object *object, mat4_t
 	}
 }
 
+// Step 25: in split screen, the vertices of every object are transformed into
+// the same array, xform_scratch, which stays in the data cache from one object
+// to the next. Before, each object had its own array (object->xform): writing
+// it first loaded it from memory (the pref of xform_all_verts), then it went
+// back to memory, for every object drawn, in every view (one cache line per 2
+// vertices, both ways). The values are the same. The drawing of one player
+// and the CLASSIC path keep object->xform.
+static vector_t xform_scratch[PROJECTED_MAX_VERTICES] __attribute__((aligned(32)));
+#if MESURE_AUTO
+int object_xform_own = 0; // measurements: 1 = object->xform, as before step 25
+#define SPLIT_XFORM(object) (object_xform_own ? (object)->xform : xform_scratch)
+#else
+#define SPLIT_XFORM(object) xform_scratch
+#endif
+
 void CODE_DRAW object_draw(Object *object, mat4_t *mat) {
 	render_set_model_mat(mat);
-	int wtest = xform_all_verts(object->xform, object->vertices, object->vertices_len);
-	if (g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES) {
+	const int split = g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES;
+	vector_t *xform = split ? SPLIT_XFORM(object) : object->xform;
+	int wtest = xform_all_verts(xform, object->vertices, object->vertices_len);
+	if (split) {
 		if (wtest) {
 			// split screen: vertices projected once each (see object_draw_projected)
-			DRAW_SPLIT(object_draw_projected, object, mat);
+			DRAW_SPLIT(object_draw_projected, object, mat, xform);
 			return;
 		}
 		if (!object_mixed_off) {
 			// split screen, object crossing the near plane (see object_draw_mixed)
-			DRAW_SPLIT(object_draw_mixed, object, mat);
+			DRAW_SPLIT(object_draw_mixed, object, mat, xform);
 			return;
 		}
 	}
-	object_draw_classic(object, mat, wtest);
+	object_draw_classic(object, mat, xform, wtest);
 }

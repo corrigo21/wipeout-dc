@@ -158,13 +158,20 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 	void *trackpvr = mem_bump((sizeof(pvr_vertex_t) * 4 * g.track.face_count) + 32);
 	g.track.apvr = (pvr_vertex_t *)(((uintptr_t)trackpvr + 31) & ~31);
 
-	// the vertices are kept, every face remembers which ones it uses
+	// the vertices are kept (render_track_init), every face remembers which
+	// ones it uses (step 25: in its record, g.track.draw_faces)
+	render_track_init(vertices, g.track.vertex_count);
+	void *df = mem_bump(sizeof(render_track_face_t) * g.track.face_count + 32);
+	g.track.draw_faces = (render_track_face_t *)(((uintptr_t)df + 31) & ~31);
+#if MESURE_AUTO
+	// measurements: the arrays of step 24
 	g.track.shared_vertices = mem_bump(sizeof(vec3_t) * g.track.vertex_count);
 	for (int i = 0; i < g.track.vertex_count; i++) {
 		g.track.shared_vertices[i] = vertices[i];
 	}
 	g.track.face_vidx = mem_bump(sizeof(uint16_t) * 4 * g.track.face_count);
-	render_track_init(g.track.vertex_count);
+	render_track_init_24(g.track.vertex_count);
+#endif
 
 	uint32_t p = 0;
 	track_face_t *tf = g.track.faces;
@@ -179,10 +186,17 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 		vec3_t v2 = vertices[vi2];
 		vec3_t v3 = vertices[vi3];
 		// same order as tf_verts below
+		render_track_face_t *df = &g.track.draw_faces[i];
+		df->vidx[0] = vi3;
+		df->vidx[1] = vi2;
+		df->vidx[2] = vi0;
+		df->vidx[3] = vi1;
+#if MESURE_AUTO
 		g.track.face_vidx[(i << 2) + 0] = vi3;
 		g.track.face_vidx[(i << 2) + 1] = vi2;
 		g.track.face_vidx[(i << 2) + 2] = vi0;
 		g.track.face_vidx[(i << 2) + 3] = vi1;
+#endif
 		tf->normal.x = (float)get_i16(bytes, &p) / 4096.0f;
 		tf->normal.y = (float)get_i16(bytes, &p) / 4096.0f;
 		tf->normal.z = (float)get_i16(bytes, &p) / 4096.0f;
@@ -309,6 +323,17 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 				},
 			}
 		};
+
+		// step 25: the rest of the record of the face, the same values as
+		// tf_verts (the texture coordinates of render_track_u / _v)
+		df->argb = lcol;
+		df->texture = g.track.textures.start + tf->texture;
+		df->flip = flags_is(tf->flags, FACE_FLIP_TEXTURE) ? 1 : 0;
+		df->pad = tf_verts[0].oargb > 2;
+		for (int k = 0; k < 4; k++) {
+			error_if(tf_verts[k].u != render_track_u[df->flip][k] || tf_verts[k].v != render_track_v[df->flip][k] || tf_verts[k].argb != df->argb,
+				"track face %d: record differs from its vertices", i);
+		}
 
 		tf++;
 	}
@@ -612,9 +637,10 @@ void track_draw_section(section_t *section) {
 	}
 }
 
-// Same as track_draw_section(), the faces use the shared vertices of the
-// track (see render_track_quad). Step 24: the 128 bytes of the next face
-// and its 4 shared vertices are asked from memory while this one is drawn.
+#if MESURE_AUTO
+// Measurements: as at step 24. The faces use the shared vertices of the
+// track (see render_track_quad); the 128 bytes of the next face and its 4
+// shared vertices are asked from memory while this one is drawn.
 void track_draw_section_shared(section_t *section) {
 	track_face_t *face = g.track.faces + section->face_start;
 	const uint16_t *vidx = g.track.face_vidx + (section->face_start << 2);
@@ -627,6 +653,7 @@ void track_draw_section_shared(section_t *section) {
 		vidx += 4;
 	}
 }
+#endif
 
 // Step 24: the sections of the track are tested by groups of 16 sections that
 // follow each other (close to each other along the track), built when the
@@ -659,12 +686,21 @@ static int track_groups_len;
 static int16_t track_seen[TRACK_SECTIONS_MAX];       // sections to draw for this view, in order
 static uint8_t track_seen_inside[TRACK_SECTIONS_MAX]; // 1 = completely inside of the view
 
+// Step 25: first face and number of faces of each section (4 bytes each,
+// instead of reading them in the sections: 48 bytes each)
+typedef struct {
+	int16_t first;
+	int16_t count;
+} track_range_t;
+static track_range_t track_ranges[TRACK_SECTIONS_MAX];
+
 static void track_build_groups(void) {
 	int n = g.track.section_count;
 	error_if(n > TRACK_SECTIONS_MAX, "TRACK_SECTIONS_MAX reached");
 	for (int i = 0; i < n; i++) {
 		const section_t *s = &g.track.sections[i];
 		track_spheres[i] = (track_sphere_t){s->center.x, s->center.y, s->center.z, s->radius};
+		track_ranges[i] = (track_range_t){s->face_start, s->face_count};
 	}
 
 	track_groups_len = 0;
@@ -776,37 +812,10 @@ static int __attribute__((noinline)) track_cull(camera_t *camera, float drawdist
 	return seen;
 }
 
-#if MESURE_AUTO
-// Measurements: 1 = all the sections tested one by one in the sections
-// themselves, as before step 24 (here before drawing, instead of while
-// drawing: the same memory reads and tests; one drawing loop for both ways,
-// so that the drawing code keeps the same place in the code cache)
-int track_cull_old = 0;
 
-static int __attribute__((noinline)) track_cull_all(camera_t *camera, float drawdist, int frustum) {
-	vec3_t cam_pos = camera->position;
-	vec3_t cam_dir = camera_forward(camera);
-	int seen = 0;
-	for (int32_t i = g.track.section_count - 1; i >= 0; i--) {
-		section_t *s = &g.track.sections[i];
-		vec3_t diff = vec3_sub(cam_pos, s->center);
-		float cam_dot = vec3_dot(diff, cam_dir);
-		float dist_sq = vec_fipr(diff);
-		if (cam_dot < s->radius && dist_sq < drawdist) {
-			int in_view = 2;
-			if (frustum) {
-				in_view = render_sphere_frustum(s->center, s->radius * 1.75f);
-				if (in_view == 0) {
-					continue;
-				}
-			}
-			track_seen[seen] = i;
-			track_seen_inside[seen] = (in_view == 2);
-			seen++;
-		}
-	}
-	return seen;
-}
+#if MESURE_AUTO
+// Measurements: 1 = the faces drawn as at step 24
+int track_step24 = 0;
 #endif
 
 void CODE_DRAW track_draw(camera_t *camera) {
@@ -816,7 +825,7 @@ void CODE_DRAW track_draw(camera_t *camera) {
 	// Split screen: shared vertices, transformed once for this view
 	int optimized = (g.num_players > 1) && !render_classic_path();
 	if (optimized) {
-		render_track_begin(g.track.shared_vertices);
+		render_track_begin();
 	}
 
 	// track draw dist for player ship current section
@@ -825,20 +834,27 @@ void CODE_DRAW track_draw(camera_t *camera) {
 
 	// Split screen: the sections outside of the viewport are skipped, and the
 	// polygons of the ones completely inside are not tested
-#if MESURE_AUTO
-	int seen = track_cull_old ? track_cull_all(camera, drawdist, optimized) : track_cull(camera, drawdist, optimized);
-#else
 	int seen = track_cull(camera, drawdist, optimized);
-#endif
 	for (int k = 0; k < seen; k++) {
-		section_t *s = &g.track.sections[track_seen[k]];
+		const int i = track_seen[k];
 		if (optimized) {
+			// step 25: the faces of the section, from their records; the
+			// records of the next section are asked from memory in advance
+			const track_range_t r = track_ranges[i];
+			if (k + 1 < seen) {
+				__builtin_prefetch(&g.track.draw_faces[track_ranges[track_seen[k + 1]].first]);
+			}
 			render_set_clip_free(track_seen_inside[k]);
-			track_draw_section_shared(s);
+#if MESURE_AUTO
+			if (track_step24) {
+				track_draw_section_shared(&g.track.sections[i]);
+			} else
+#endif
+			render_track_faces(&g.track.draw_faces[r.first], &g.track.apvr[r.first << 2], r.count);
 			render_set_clip_free(0);
 		}
 		else {
-			track_draw_section(s);
+			track_draw_section(&g.track.sections[i]);
 		}
 	}
 	STAT_TRACK_END(g.ships[g.render_pilot].player_index);
@@ -865,6 +881,12 @@ void track_cycle_pickups(void) {
 	}
 }
 
+// step 25: the record of a face (apart: track_face_set_color() has a
+// parameter g, which hides the global g)
+static render_track_face_t *track_draw_face_of(const track_face_t *face) {
+	return &g.track.draw_faces[face - g.track.faces];
+}
+
 void track_face_set_color(track_face_t *face, uint8_t r, uint8_t g, uint8_t b) {
 	uint32_t facecolor = 0xff000000 | (r<<16) | (g<<8) | b;
 
@@ -875,6 +897,11 @@ void track_face_set_color(track_face_t *face, uint8_t r, uint8_t g, uint8_t b) {
 
 	// this tells `render_quad` to do special blending
 	face->verts[0].oargb = facecolor;
+
+	// step 25: the record of the face, which the split screen draws from
+	render_track_face_t *df = track_draw_face_of(face);
+	df->argb = facecolor;
+	df->pad = facecolor > 2;
 }
 
 track_face_t *track_section_get_base_face(section_t *section) {

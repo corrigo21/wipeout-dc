@@ -334,8 +334,29 @@ static void CODE_DRAW update_header(uint16_t texture_index) {
 		hp[2] = header2;
 }
 
+// Step 25: update_header() only when the headers of this texture were last
+// compiled for another mode (last_mode[] holds the mode they were compiled
+// for: depth write, depth test, split screen, blending; culling picks one of
+// the two headers). Before, they were compiled again each time the texture
+// changed, 60 % of the track faces and many polygons of the scenery: the same
+// bytes again. Not for a texture without image, whose headers are
+// chdr_notex, shared by several textures.
+#if MESURE_AUTO
+int header_refresh_always = 0; // measurements: 1 = compiled again each time, as before
+#else
+#define header_refresh_always 0
+#endif
+
+static inline __attribute__((always_inline)) void header_refresh(uint16_t texture_index) {
+	if (header_refresh_always || last_mode[texture_index] != render_state.cur_mode || chdr[texture_index][0] == &chdr_notex[0]) {
+		last_mode[texture_index] = render_state.cur_mode;
+		update_header(texture_index);
+	}
+}
+
 void compile_header(uint16_t texture_index) {
 	pvr_poly_cxt_t ccxt;
+	last_mode[texture_index] = 0xff; // not compiled for any mode yet (step 25)
 	render_texture_t *t = &textures[texture_index];
 	uint32_t filtering = (render_state.LOAD_UNFILTERED || !save.filter) ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR;
 	OGNOFILT[texture_index] = render_state.LOAD_UNFILTERED;
@@ -940,9 +961,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 			// ^-- both of these need to be checked at top level, not one with one nested
 			render_state.last_index = texture_index;
 
-			last_mode[texture_index] = render_state.cur_mode;
-
-			update_header(texture_index);
+			header_refresh(texture_index);
 
 			hdr_send(chdr[texture_index][render_state.cull_en]);
 		} else if (__builtin_expect(render_state.cull_dirty,0)) {
@@ -960,8 +979,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		// base quad
 		render_set_blend_mode(RENDER_BLEND_STUPID);
 
-		last_mode[texture_index] = render_state.cur_mode;
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		hdr_send(chdr[texture_index][render_state.cull_en]);
 
@@ -970,8 +988,7 @@ static inline __attribute__((always_inline)) void quad_send(uint16_t texture_ind
 		// blended quad
 		render_set_blend_mode(RENDER_BLEND_SPECIAL);
 
-		last_mode[texture_index] = render_state.cur_mode;
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		hdr_send(chdr[texture_index][render_state.cull_en]);
 
@@ -1243,6 +1260,226 @@ quad_sendit:
 // The faces of the track share most of their corners (a vertex is used by 3 faces
 // on average). Every vertex is transformed, tested and projected only once per
 // view, and the result is reused by the other faces that need it.
+//
+// Step 25: one record of 32 bytes per vertex (one cache line), its position
+// and its projection together (before: 20 bytes of projection in one array,
+// 12 bytes of position in another, read separately). The vertices of the
+// track are numbered along the track, so the faces drawn one after the other
+// read records that follow each other.
+
+typedef struct {
+	float x, y, z;      // position
+	float sx, sy, sz;   // projected position, valid when in front of the near plane
+	uint32_t stamp;     // view for which sx, sy, sz, cl are valid
+	uint32_t cl;        // inside flags of the 6 clip planes, like in render_quad
+} track_vertex_t;
+
+static track_vertex_t *track_vertices = NULL;
+static uint32_t track_cache_stamp = 0;
+
+void render_track_init(const vec3_t *vertices, int vertex_count) {
+	void *p = mem_bump(sizeof(track_vertex_t) * vertex_count + 32);
+	track_vertices = (track_vertex_t *)(((uintptr_t)p + 31) & ~31);
+	for (int i = 0; i < vertex_count; i++) {
+		track_vertex_t *t = &track_vertices[i];
+		t->x = vertices[i].x;
+		t->y = vertices[i].y;
+		t->z = vertices[i].z;
+		t->sx = t->sy = t->sz = 0;
+		t->stamp = 0;
+		t->cl = 0;
+	}
+	track_cache_stamp = 0;
+}
+
+// To be called once per view (the matrices must not change until the next call)
+void render_track_begin(void) {
+	track_cache_stamp++;
+}
+
+// The first use of a vertex in a view: transformed, tested and projected. Out
+// of line: render_track_faces() stays small in the code cache (8 KB, see
+// CODE_DRAW), and a vertex is only computed once per view.
+static void __attribute__((noinline)) CODE_DRAW track_vertex_fill(track_vertex_t *t) {
+	STAT_INC(vtx_misses);
+	STAT_INC(xform_shared);
+	float x = t->x;
+	float y = t->y;
+	float z = t->z;
+	float w;
+	mat_trans_single3_nodivw(x, y, z, w);
+
+	uint32_t cl;
+	if (__builtin_expect(render_clip_free, 0)) {
+		// the vertex is known to be inside of the view
+		cl = 0x3f;
+	} else {
+		cl = !(z > w);
+		cl = (cl << 1) | !(z < -w);
+		cl = (cl << 1) | !(y > w);
+		cl = (cl << 1) | !(y < -w);
+		cl = (cl << 1) | !(x > w);
+		cl = (cl << 1) | !(x < -w);
+	}
+
+	if (cl & 0x10) {
+		// in front of the near plane: same projection as perspdiv()
+		pvr_vertex_t p;
+		p.x = x;
+		p.y = y;
+		p.z = z;
+		perspdiv(&p, w);
+		t->sx = p.x;
+		t->sy = p.y;
+		t->sz = p.z;
+	}
+	t->cl = cl;
+	t->stamp = track_cache_stamp;
+}
+
+static inline __attribute__((always_inline)) const track_vertex_t *track_vertex_get(int index) {
+	track_vertex_t *t = &track_vertices[index];
+	STAT_INC(vtx_requests);
+	if (t->stamp != track_cache_stamp) {
+		track_vertex_fill(t);
+	}
+#if RENDER_STATS & 1
+	else {
+		render_stats.vtx_hits++;
+	}
+#endif
+	return t;
+}
+
+// pvr_dr_commit() without its "memory" clobber (as sq_commit() in object.c):
+// this pref only reads the 32 bytes written into the store queue
+static inline __attribute__((always_inline)) void track_sq_commit(uint32_t *d) {
+	__asm__ __volatile__("pref @%0" : : "r"(d), "m"(*(const struct { uint32_t w[8]; } *)d));
+}
+
+// Texture coordinates of face_verts[0..3] (see track_load_faces(): the corners
+// 3, 2, 0, 1 of track_uv), without and with FACE_FLIP_TEXTURE; checked when
+// the track is loaded
+const float render_track_u[2][4] = {{1, 0, 1, 0}, {0, 1, 0, 1}};
+const float render_track_v[2][4] = {{1, 1, 0, 0}, {1, 1, 0, 0}};
+
+// One vertex of a track face written straight into a store queue: the same 32
+// bytes as face_verts[k] with the projected position (step 24), but the
+// attributes come from the record of the face (step 25)
+static inline __attribute__((always_inline)) void track_send(pvr_dr_state_t *st, uint32_t flags, const track_vertex_t *t, float u, float v, uint32_t argb) {
+	uint32_t *d = (uint32_t *)pvr_dr_target(*st);
+	float *f = (float *)d;
+	d[0] = flags;
+	f[1] = t->sx;
+	f[2] = t->sy;
+	f[3] = t->sz;
+	f[4] = u;
+	f[5] = v;
+	d[6] = argb;
+	d[7] = 0;
+	track_sq_commit(d);
+}
+
+// A boost or item pad: as before, vs[] then quad_send(). Out of line (rare),
+// but in .sub0 just before render_track_faces() (not static: GCC puts the
+// static functions of a section first), so that it does not take the lines
+// of the code cache of render_track_faces() (in .text, 19 lines in common).
+void __attribute__((noinline)) CODE_DRAW track_face_pad(uint16_t texture_index, const pvr_vertex_t *face_verts,
+	const track_vertex_t *t0, const track_vertex_t *t1, const track_vertex_t *t2, const track_vertex_t *t3) {
+	memcpy32(vs, face_verts, 128);
+	vs[0].oargb = 0;
+	vs[0].x = t0->sx;
+	vs[0].y = t0->sy;
+	vs[0].z = t0->sz;
+	vs[1].x = t1->sx;
+	vs[1].y = t1->sy;
+	vs[1].z = t1->sz;
+	vs[2].x = t2->sx;
+	vs[2].y = t2->sy;
+	vs[2].z = t2->sz;
+	vs[3].x = t3->sx;
+	vs[3].y = t3->sy;
+	vs[3].z = t3->sz;
+	STAT_INC(faces_sent);
+	quad_send(texture_index, 4, 1);
+}
+
+// Step 25: the faces of one section. Same tests, same headers and same bytes as
+// render_track_quad() at step 24 (vs[] and render_quad() for the faces that
+// cross the near plane, quad_send() for the pads), but each face is read from
+// its record of 16 bytes (before: the 212 bytes of track_face_t for its
+// texture, two cache lines, and its 128 bytes of face_verts, four lines). The
+// record after the next one and the vertices of the next face are asked from
+// memory in advance.
+void CODE_DRAW render_track_faces(const render_track_face_t *f, const pvr_vertex_t *face_verts, int count) {
+	const render_track_face_t *end = f + count;
+	for (; f < end; f++, face_verts += 4) {
+		STAT_INC(faces_in);
+		if (f + 1 < end) {
+			__builtin_prefetch(f + 2);
+			__builtin_prefetch(&track_vertices[f[1].vidx[0]]);
+			__builtin_prefetch(&track_vertices[f[1].vidx[1]]);
+			__builtin_prefetch(&track_vertices[f[1].vidx[2]]);
+			__builtin_prefetch(&track_vertices[f[1].vidx[3]]);
+		}
+
+		const track_vertex_t *t0 = track_vertex_get(f->vidx[0]);
+		const track_vertex_t *t1 = track_vertex_get(f->vidx[1]);
+		const track_vertex_t *t2 = track_vertex_get(f->vidx[2]);
+		const track_vertex_t *t3 = track_vertex_get(f->vidx[3]);
+		const uint16_t texture_index = f->texture;
+
+		if (!render_clip_free) {
+			// completely outside of one of the planes: nothing to draw
+			if ((t0->cl | t1->cl | t2->cl | t3->cl) != 0x3f) {
+				STAT_INC(faces_rejected);
+				continue;
+			}
+			// a vertex is behind the near plane: let render_quad() clip the quad
+			if ((t0->cl & t1->cl & t2->cl & t3->cl & 0x10) == 0) {
+				STAT_INC(faces_fallback);
+				memcpy32(vs, face_verts, 128);
+				render_quad(texture_index);
+				continue;
+			}
+		}
+
+		if (__builtin_expect(f->pad, 0)) {
+			// boost or item pad (a few per view)
+			track_face_pad(texture_index, face_verts, t0, t1, t2, t3);
+			continue;
+		}
+
+		// the same header test as quad_send()
+		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
+			render_state.last_index = texture_index;
+			header_refresh(texture_index);
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+		} else if (__builtin_expect(render_state.cull_dirty, 0)) {
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+			render_state.cull_dirty = 0;
+		}
+		STAT_INC(faces_sent);
+		STAT_QUAD_SENT();
+
+		const float *u = render_track_u[f->flip];
+		const float *v = render_track_v[f->flip];
+		const uint32_t argb = f->argb;
+		pvr_dr_state_t st = dr_state;
+		track_send(&st, PVR_CMD_VERTEX, t0, u[0], v[0], argb);
+		track_send(&st, PVR_CMD_VERTEX, t1, u[1], v[1], argb);
+		track_send(&st, PVR_CMD_VERTEX, t2, u[2], v[2], argb);
+		track_send(&st, PVR_CMD_VERTEX_EOL, t3, u[3], v[3], argb);
+		dr_state = st;
+	}
+}
+
+#if MESURE_AUTO
+// -----------------------------------------------------------------------------
+// Measurements (MESURE_AUTO): the track faces drawn as at step 24, to compare.
+// Its own arrays, as at step 24: the projections (20 bytes per vertex) and the
+// positions (g.track.shared_vertices, 12 bytes per vertex) apart. The stamp
+// of the views is shared with step 25.
 
 typedef struct {
 	float sx, sy, sz;   // projected position, valid when in front of the near plane
@@ -1252,20 +1489,17 @@ typedef struct {
 
 static track_vertex_cache_t *track_cache = NULL;
 static const vec3_t *track_positions = NULL;
-static uint32_t track_cache_stamp = 0;
 
-void render_track_init(int vertex_count) {
+void render_track_init_24(int vertex_count) {
+	// keeps the empty space before render_track_quad() in .sub3 (platform_dc.c),
+	// which the link would otherwise remove (unused section)
+	extern char mesure_sub3_pad[];
+	__asm__ __volatile__("" : : "r"(mesure_sub3_pad));
 	track_cache = (track_vertex_cache_t *)mem_bump(sizeof(track_vertex_cache_t) * vertex_count);
 	for (int i = 0; i < vertex_count; i++) {
 		track_cache[i].stamp = 0;
 	}
-	track_cache_stamp = 0;
-}
-
-// To be called once per view (the matrices must not change until the next call)
-void render_track_begin(const vec3_t *vertices) {
-	track_positions = vertices;
-	track_cache_stamp++;
+	track_positions = g.track.shared_vertices;
 }
 
 static inline track_vertex_cache_t *track_vertex(int index) {
@@ -1315,12 +1549,6 @@ static inline track_vertex_cache_t *track_vertex(int index) {
 	return t;
 }
 
-// pvr_dr_commit() without its "memory" clobber (as sq_commit() in object.c):
-// this pref only reads the 32 bytes written into the store queue
-static inline __attribute__((always_inline)) void track_sq_commit(uint32_t *d) {
-	__asm__ __volatile__("pref @%0" : : "r"(d), "m"(*(const struct { uint32_t w[8]; } *)d));
-}
-
 // Step 24: one vertex of a track face written straight into a store queue,
 // the same 32 bytes as vs[k] after memcpy32 and the positions (see below)
 static inline __attribute__((always_inline)) void track_send_vertex(pvr_dr_state_t *st, const pvr_vertex_t *src, const track_vertex_cache_t *t, uint32_t oargb) {
@@ -1338,12 +1566,6 @@ static inline __attribute__((always_inline)) void track_send_vertex(pvr_dr_state
 	track_sq_commit(d);
 }
 
-#if MESURE_AUTO
-// Measurements: 1 = vertices copied into vs[] then sent, no data asked in
-// advance, as before step 24
-int render_track_old = 0;
-#endif
-
 // Same result as copying the 4 vertices of the face in vs[] and calling
 // render_quad(), but the 4 positions come from the shared vertices.
 // vertex_indices are the shared vertices of face_verts[0..3].
@@ -1351,14 +1573,13 @@ int render_track_old = 0;
 // or item pads) are written straight into the store queues, without being
 // copied into vs[] first, then from vs[] to the graphics chip: the same
 // bytes, in the same order. The data of the next face is asked in advance.
-void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices, int next) {
+// Measurement discs only: in .sub3, after 1152 bytes left empty (platform_dc.c):
+// in the code cache, it takes the place of render_track_faces() and of the
+// code of the scenery, not used while the track is drawn, and not that of
+// update_header(), render_set_clip_free(), track_draw(), ta_send32().
+void __attribute__((section(".sub3"))) render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices, int next) {
 	STAT_INC(faces_in);
-#if MESURE_AUTO
-	const int old = render_track_old;
-#else
-	const int old = 0;
-#endif
-	if (next && !old) {
+	if (next) {
 		const char *nv = (const char *)(face_verts + 4);
 		__builtin_prefetch(nv);
 		__builtin_prefetch(nv + 32);
@@ -1396,8 +1617,7 @@ void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *fac
 		// the same header test as quad_send()
 		if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
 			render_state.last_index = texture_index;
-			last_mode[texture_index] = render_state.cur_mode;
-			update_header(texture_index);
+			header_refresh(texture_index);
 			hdr_send(chdr[texture_index][render_state.cull_en]);
 		} else if (__builtin_expect(render_state.cull_dirty, 0)) {
 			hdr_send(chdr[texture_index][render_state.cull_en]);
@@ -1405,27 +1625,6 @@ void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *fac
 		}
 		STAT_INC(faces_sent);
 		STAT_QUAD_SENT();
-#if MESURE_AUTO
-		if (old) {
-			// as before step 24: copied into vs[], then from vs[] to the graphics chip
-			memcpy32(vs, face_verts, 128);
-			vs[0].oargb = 0;
-			vs[0].x = t0->sx;
-			vs[0].y = t0->sy;
-			vs[0].z = t0->sz;
-			vs[1].x = t1->sx;
-			vs[1].y = t1->sy;
-			vs[1].z = t1->sz;
-			vs[2].x = t2->sx;
-			vs[2].y = t2->sy;
-			vs[2].z = t2->sz;
-			vs[3].x = t3->sx;
-			vs[3].y = t3->sy;
-			vs[3].z = t3->sz;
-			ta_send(vs, 4);
-			return;
-		}
-#endif
 		pvr_dr_state_t st = dr_state;
 		track_send_vertex(&st, &face_verts[0], t0, 0);
 		track_send_vertex(&st, &face_verts[1], t1, face_verts[1].oargb);
@@ -1455,6 +1654,7 @@ void CODE_DRAW render_track_quad(uint16_t texture_index, const pvr_vertex_t *fac
 	STAT_INC(faces_sent);
 	quad_send(texture_index, 4, quad_is_pad);
 }
+#endif // MESURE_AUTO
 
 
 void  __attribute__((noinline)) render_tri(uint16_t texture_index) {
@@ -1582,9 +1782,7 @@ tri_sendit:
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -1844,9 +2042,7 @@ quad_sendit:
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -2007,9 +2203,7 @@ tri_sendit:
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -2074,9 +2268,7 @@ void __attribute__((noinline)) render_quad_noxform_noclip(uint16_t texture_index
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -2144,9 +2336,7 @@ void  __attribute__((noinline)) render_tri_noxform_noclip(uint16_t texture_index
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -2237,9 +2427,7 @@ static inline void projected_header(uint16_t texture_index) {
 		// ^-- both of these need to be checked at top level, not one with one nested
 		render_state.last_index = texture_index;
 
-		last_mode[texture_index] = render_state.cur_mode;
-
-		update_header(texture_index);
+		header_refresh(texture_index);
 
 		if(__builtin_expect(notex,0))
 			hdr_send(&chdr_notex[render_state.cull_en]);
@@ -2538,7 +2726,7 @@ void render_textures_reset(uint16_t len) {
 			chdr[curlen][1] = NULL;
 		}
 
-		last_mode[curlen] = 0;
+		last_mode[curlen] = 0xff; // step 25: no mode
 		OGNOFILT[curlen] = 0;
 	}
 

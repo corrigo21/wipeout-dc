@@ -80,8 +80,9 @@ typedef struct track_t {
 	texture_list_t textures;
 	track_face_t *faces;
 	pvr_vertex_t *apvr;
-	vec3_t *shared_vertices; // the vertices of the track, shared by the faces
-	uint16_t *face_vidx;     // for each face, the shared vertices of face->verts[0..3]
+	render_track_face_t *draw_faces; // step 25: what drawing each face needs (16 bytes)
+	vec3_t *shared_vertices; // measurements only (step 24): the vertices of the track
+	uint16_t *face_vidx;     // measurements only (step 24): the shared vertices of face->verts[0..3]
 	section_t *sections;
 	track_pickup_t *pickups;
 } track_t;

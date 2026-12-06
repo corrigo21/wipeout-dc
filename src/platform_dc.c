@@ -17,6 +17,17 @@
 #include <dc/vmu_fb.h>
 #include <dc/vmu_pkg.h>
 
+#if MESURE_AUTO
+// Measurement discs (step 25): the first 1152 bytes of the section .sub3 left
+// empty, before render_track_quad() (render_dc.c), the drawing of the track as
+// at step 24. platform_dc.o comes before render_dc.o in the link, so this comes
+// first in .sub3; in the code cache, render_track_quad() then avoids the start
+// of .sub0 (update_header() ... render_set_cull_backface(), 0x3fc bytes with
+// GCC 15, a margin for another compiler) and lands on the code of the scenery
+// (see CODE_DRAW in render.h).
+__asm__(".section .sub3,\"ax\",@progbits\n\t.globl _mesure_sub3_pad\n_mesure_sub3_pad:\n\t.skip 1152\n\t.previous");
+#endif
+
 uint16_t old_buttons = 0, rel_buttons = 0;
 
 extern uint8_t allow_exit;

@@ -126,10 +126,30 @@ void render_header_only(uint16_t texture_index);
 // Track faces that share their vertices: each vertex is transformed once per
 // view. render_track_init() is called when the track is loaded,
 // render_track_begin() before drawing the track in a view.
-void render_track_init(int vertex_count);
-void render_track_begin(const vec3_t *vertices);
-// next: 1 if the next face of the section follows (face_verts + 4,
-// vertex_indices + 4): its data is asked from memory in advance (step 24)
+void render_track_init(const vec3_t *vertices, int vertex_count);
+void render_track_begin(void);
+
+// Step 25: what drawing a track face needs, 16 bytes per face, in the order of
+// the faces (two faces per cache line): its shared vertices, its color, its
+// texture. Its vertices in face_verts (pvr_vertex_t, 128 bytes per face) are
+// only read again for the faces that are clipped or are boost / item pads.
+typedef struct {
+	uint16_t vidx[4]; // shared vertices of face_verts[0..3]
+	uint32_t argb;    // color of the 4 vertices (track_face_set_color)
+	uint16_t texture; // texture index (first texture of the track + face texture)
+	uint8_t flip;     // 1 = FACE_FLIP_TEXTURE (texture coordinates)
+	uint8_t pad;      // 1 = boost or item pad (face_verts[0].oargb > 2)
+} render_track_face_t;
+
+// Draws count faces that follow each other: faces[0..count-1], whose vertices
+// are face_verts[0 .. 4 * count - 1]
+void render_track_faces(const render_track_face_t *faces, const pvr_vertex_t *face_verts, int count);
+// texture coordinates of the 4 vertices of a face, [flip][vertex]
+extern const float render_track_u[2][4];
+extern const float render_track_v[2][4];
+
+// Measurements only (MESURE_AUTO): the faces drawn as at step 24 (see render_dc.c)
+void render_track_init_24(int vertex_count);
 void render_track_quad(uint16_t texture_index, const pvr_vertex_t *face_verts, const uint16_t *vertex_indices, int next);
 
 void render_frame_prepare(void);
