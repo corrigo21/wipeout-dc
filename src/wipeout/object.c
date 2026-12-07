@@ -18,6 +18,7 @@
 #include "game.h"
 
 #include <kos.h>
+#include <string.h>
 
 static float __attribute__((aligned(32))) w[4];
 extern pvr_vertex_t vs[5];
@@ -1360,12 +1361,430 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 	render_set_cull_backface(final_cull);
 }
 
-static void __attribute__((noinline)) CODE_DRAW object_draw_projected(Object *object, mat4_t *mat, vector_t *xform) {
+static void __attribute__((noinline)) CODE_PROJ object_draw_projected(Object *object, mat4_t *mat, vector_t *xform) {
 	object_draw_projected_body(object, mat, xform, 0, 2);
 }
 
 static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object, mat4_t *mat, vector_t *xform) {
 	object_draw_projected_body(object, mat, xform, 1, 2);
+}
+
+// -----------------------------------------------------------------------------
+// Step 27: the polygons of the scenery in a compact format. A polygon of the
+// scenery is 60 (GT3) or 76 (GT4) bytes long in object->primitives, with its
+// texture coordinates twice (bytes and floats) and fields that the split screen
+// path does not read; a pair of triangles sent as a strip (strip_pairs) is
+// 120 bytes. object_draw_projected() also tests each polygon's type, its
+// flags, its pair, and reads the clip codes in a separate array. For each
+// object of the scenery whose polygons never change (all but the start booms
+// and the red lights, whose colors change), object_compact_build() makes, when
+// the circuit is loaded, a list of records:
+//  - one header word: texture (bits 0-15), kind (bits 16-17: CP_TRI, CP_QUAD,
+//    CP_PAIR, or CP_END at the end of the list), single sided (CP_SINGLE),
+//    blend mode of a triangle or a pair (CP_BRIGHT: RENDER_BLEND_BRIGHTBRIGHT,
+//    else RENDER_BLEND_NORMAL), offset color 1 on each vertex (CP_OARGB(k),
+//    else 0), and for a pair the corner a of its first triangle that is v0
+//    and the corner k of its second triangle that is v3 (see strip_pair_find);
+//    CP_END: CP_SINGLE gives the backface culling state that the object leaves
+//    (that of its last polygon, see object_final_cull);
+//  - the place of each vertex in the transformed vertices (index * 16), as
+//    16 bit numbers, then 0 or 2 bytes to align the next words;
+//  - for each vertex: its texture coordinates (u in the high 16 bits, v in the
+//    low 16 bits: the high halves of the floats, whose low halves are 0, checked
+//    when the list is made), then its color.
+// A triangle is 36 bytes, a quad or a pair 44. The values sent to the graphics
+// chip, the order of the polygons, the headers and the states set are the same
+// as in object_draw_projected(): object_draw_compact() is the same loop, with
+// what can be worked out once (blend mode, offset colors, pairs whose two
+// triangles always go together) worked out when the list is made. The clip
+// codes are written in place of w by render_project_vertices_code().
+
+#define CP_END 0u
+#define CP_TRI 1u
+#define CP_QUAD 2u
+#define CP_PAIR 3u
+#define CP_KIND(h) (((h) >> 16) & 3u)
+#define CP_SINGLE (1u << 18)
+#define CP_BRIGHT (1u << 19)
+#define CP_OARGB(k) (1u << (20 + (k)))
+#define CP_PAIR_A(h) (((h) >> 24) & 3u)
+#define CP_PAIR_K(h) (((h) >> 26) & 3u)
+#define CP_TRI_WORDS 9  // 1 + 2 (3 places, padding) + 3 * 2
+#define CP_QUAD_WORDS 11 // 1 + 2 (4 places) + 4 * 2
+
+#if MESURE_AUTO
+int object_compact27 = 1; // measurements: 0 = as at step 26
+#define COMPACT27 object_compact27
+unsigned object_compact_objects, object_compact_refused, object_compact_bytes, object_compact_old_bytes;
+#else
+#define COMPACT27 1
+#endif
+
+// the vertices of a polygon of object->primitives, as object_draw_projected()
+// reads them: number, indices, texture, colors, u and v, offset color of the
+// first vertex (0 or 1). Returns 0 for anything that object_draw_compact()
+// cannot draw the same way (sprites, glowing weapons).
+typedef struct {
+	int n;
+	int16_t coords[4];
+	uint16_t texture;
+	uint32_t argb[4];
+	float u[4], v[4];
+	uint32_t oargb0;
+	int single;
+} cp_poly_t;
+
+static int cp_poly_read(Prm poly, cp_poly_t *o) {
+	const int16_t type = poly.primitive->type;
+	if (type < PRM_TYPE_F3 || type > PRM_TYPE_GT4) {
+		return 0;
+	}
+	const int quad = (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4);
+	const int16_t *c = poly.sptr + 2;
+	o->n = quad ? 4 : 3;
+	o->single = flags_is(poly.primitive->flag, PRM_SINGLE_SIDED);
+	for (int k = 0; k < o->n; k++) {
+		o->coords[k] = c[k];
+		o->u[k] = 0; // uv_none
+		o->v[k] = 0;
+	}
+	switch (type) {
+	case PRM_TYPE_F3:
+		o->texture = RENDER_NO_TEXTURE; o->oargb0 = 0;
+		for (int k = 0; k < 3; k++) o->argb[k] = poly.f3->color;
+		break;
+	case PRM_TYPE_FT3:
+		if (poly.ft3->pad1 == 1000) return 0;
+		o->texture = poly.ft3->texture; o->oargb0 = 0;
+		for (int k = 0; k < 3; k++) { o->argb[k] = poly.ft3->color; o->u[k] = poly.ft3->u[k]; o->v[k] = poly.ft3->v[k]; }
+		break;
+	case PRM_TYPE_F4:
+		o->texture = RENDER_NO_TEXTURE; o->oargb0 = 0;
+		for (int k = 0; k < 4; k++) o->argb[k] = poly.f4->color;
+		break;
+	case PRM_TYPE_FT4:
+		o->texture = poly.ft4->texture; o->oargb0 = 0;
+		for (int k = 0; k < 4; k++) { o->argb[k] = poly.ft4->color; o->u[k] = poly.ft4->u[k]; o->v[k] = poly.ft4->v[k]; }
+		break;
+	case PRM_TYPE_G3:
+		o->texture = RENDER_NO_TEXTURE; o->oargb0 = 1;
+		for (int k = 0; k < 3; k++) o->argb[k] = poly.g3->color[k];
+		break;
+	case PRM_TYPE_GT3:
+		if (poly.gt3->pad1 == 1000) return 0;
+		o->texture = poly.gt3->texture; o->oargb0 = 1;
+		for (int k = 0; k < 3; k++) { o->argb[k] = poly.gt3->color[k]; o->u[k] = poly.gt3->u[k]; o->v[k] = poly.gt3->v[k]; }
+		break;
+	case PRM_TYPE_G4:
+		o->texture = RENDER_NO_TEXTURE; o->oargb0 = 1;
+		for (int k = 0; k < 4; k++) o->argb[k] = poly.g4->color[k];
+		break;
+	default:
+		o->texture = poly.gt4->texture; o->oargb0 = 1;
+		for (int k = 0; k < 4; k++) { o->argb[k] = poly.gt4->color[k]; o->u[k] = poly.gt4->u[k]; o->v[k] = poly.gt4->v[k]; }
+		break;
+	}
+	return 1;
+}
+
+// u and v in one word, 0 if their low halves are not 0
+static int cp_uv(float u, float v, uint32_t *out) {
+	uint32_t bu, bv;
+	memcpy(&bu, &u, 4);
+	memcpy(&bv, &v, 4);
+	if ((bu & 0xffff) || (bv & 0xffff)) {
+		return 0;
+	}
+	*out = bu | (bv >> 16);
+	return 1;
+}
+
+// One record: header h, the vertices idx[0..n-1] of the polygon (place and
+// data from p). out NULL: only checks. Returns the number of words, 0 if a
+// texture coordinate does not fit.
+static int cp_record(uint32_t *out, uint32_t h, int n, const int16_t *coords, const uint32_t *argb, const float *u, const float *v) {
+	uint32_t uv[4];
+	for (int k = 0; k < n; k++) {
+		if (!cp_uv(u[k], v[k], &uv[k])) {
+			return 0;
+		}
+	}
+	if (out) {
+		uint16_t *place = (uint16_t *)(out + 1);
+		out[0] = h;
+		out[1] = out[2] = 0;
+		for (int k = 0; k < n; k++) {
+			place[k] = (uint16_t)(coords[k] * sizeof(vector_t));
+			out[3 + 2 * k] = uv[k];
+			out[4 + 2 * k] = argb[k];
+		}
+	}
+	return 3 + 2 * n;
+}
+
+// Makes the list into out (NULL: only counts). Returns its number of words,
+// 0 if the object cannot have one.
+static int cp_build(Object *object, uint32_t *out) {
+	const uint8_t *pairs = object->strip_pairs;
+	Prm poly = {.primitive = object->primitives};
+	int words = 0;
+	int single = 0;
+	for (int i = 0; i < object->primitives_len; i++) {
+		cp_poly_t a;
+		if (!cp_poly_read(poly, &a)) {
+			return 0;
+		}
+		for (int k = 0; k < a.n; k++) {
+			if (a.coords[k] < 0 || a.coords[k] >= object->vertices_len) {
+				return 0;
+			}
+		}
+		single = a.single;
+		uint32_t h = a.texture | (a.single ? CP_SINGLE : 0) | (blend_is_bright(a.argb[0]) ? CP_BRIGHT : 0);
+		if (pairs && pairs[i] && i + 1 < object->primitives_len) {
+			// a pair (two GT3, see strip_pair_find): one record when its two
+			// triangles always go together, else two triangles (the colors of
+			// the scenery do not change: the tests of strip_pair_draw() that
+			// do not depend on the view are made here)
+			const GT3 *t1 = poly.gt3;
+			const GT3 *t2 = t1 + 1;
+			const int pa = (pairs[i] >> 2) & 3;
+			const int pb = corner_next[pa];
+			const int pc = corner_prev[pa];
+			const int pk = pairs[i] & 3;
+			if (t1->color[pb] == t2->color[corner_prev[pk]] && t1->color[pc] == t2->color[corner_next[pk]]
+			    && blend_is_bright(t1->color[0]) == blend_is_bright(t2->color[0])
+			    && t1->pad1 != 1000 && t2->pad1 != 1000) {
+				const int16_t coords[4] = {t1->coords[pa], t1->coords[pb], t1->coords[pc], t2->coords[pk]};
+				const uint32_t argb[4] = {t1->color[pa], t1->color[pb], t1->color[pc], t2->color[pk]};
+				const float u[4] = {t1->u[pa], t1->u[pb], t1->u[pc], t2->u[pk]};
+				const float v[4] = {t1->v[pa], t1->v[pb], t1->v[pc], t2->v[pk]};
+				uint32_t hp = (h & ~(3u << 16)) | (CP_PAIR << 16) | ((uint32_t)pa << 24) | ((uint32_t)pk << 26)
+					| (pa == 0 ? CP_OARGB(0) : 0) | (pb == 0 ? CP_OARGB(1) : 0) | (pc == 0 ? CP_OARGB(2) : 0) | (pk == 0 ? CP_OARGB(3) : 0);
+				for (int k = 0; k < 4; k++) {
+					if (coords[k] < 0 || coords[k] >= object->vertices_len) {
+						return 0;
+					}
+				}
+				const int w = cp_record(out ? out + words : NULL, hp, 4, coords, argb, u, v);
+				if (!w) {
+					return 0;
+				}
+				words += w;
+				single = flags_is(t2->flag, PRM_SINGLE_SIDED);
+				poly.ptr += 2 * sizeof(GT3);
+				i++;
+				continue;
+			}
+		}
+		h |= ((a.n == 4 ? CP_QUAD : CP_TRI) << 16) | (a.oargb0 ? CP_OARGB(0) : 0);
+		const int w = cp_record(out ? out + words : NULL, h, a.n, a.coords, a.argb, a.u, a.v);
+		if (!w) {
+			return 0;
+		}
+		words += w;
+		poly.ptr += prm_size[poly.primitive->type];
+	}
+	if (out) {
+		out[words] = (CP_END << 16) | (single ? CP_SINGLE : 0);
+	}
+	return words + 1;
+}
+
+void object_compact_build(Object *object) {
+	// keeps the empty space before object_draw_projected() in .sub5
+	// (platform_dc.c), which the link would otherwise remove (unused section)
+	extern char object_proj_pad[];
+	__asm__ __volatile__("" : : "r"(object_proj_pad));
+	object->compact = NULL;
+	if (object->primitives_len <= 0 || object->vertices_len > PROJECTED_MAX_VERTICES) {
+#if MESURE_AUTO
+		object_compact_refused++;
+#endif
+		return;
+	}
+	const int words = cp_build(object, NULL);
+	if (!words) {
+#if MESURE_AUTO
+		object_compact_refused++;
+#endif
+		return;
+	}
+	void *m = mem_bump(words * 4 + 32);
+	object->compact = (uint32_t *)(((uintptr_t)m + 31) & ~(uintptr_t)31);
+	cp_build(object, object->compact);
+#if MESURE_AUTO
+	object_compact_objects++;
+	object_compact_bytes += words * 4;
+	Prm poly = {.primitive = object->primitives};
+	for (int i = 0; i < object->primitives_len; i++) {
+		object_compact_old_bytes += prm_size[poly.primitive->type];
+		poly.ptr += prm_size[poly.primitive->type];
+	}
+#endif
+}
+
+// The vertices of the triangle drawn alone when only one of the two triangles
+// of a pair is in the view, in the order of its own corners (v0..v3 of the
+// strip): the first triangle, for its corner a that is v0; the second one, for
+// its corner k that is v3.
+static const uint8_t cp_t1_order[3][3] = {{0, 1, 2}, {2, 0, 1}, {1, 2, 0}};
+static const uint8_t cp_t2_order[3][3] = {{3, 2, 1}, {1, 3, 2}, {2, 1, 3}};
+
+typedef struct {
+	float x, y, z;
+	uint32_t code; // clip code (render_project_vertices_code)
+} cp_vertex_t;
+
+// one vertex into a store queue, as send_vertex()
+static inline __attribute__((always_inline)) void cp_send(pvr_dr_state_t *st, uint32_t flags, const cp_vertex_t *p, const uint32_t *cd, uint32_t oargb) {
+	uint32_t *d = (uint32_t *)pvr_dr_target(*st);
+	float *f = (float *)d;
+	const uint32_t uv = cd[0];
+	d[0] = flags;
+	f[1] = p->x;
+	f[2] = p->y;
+	f[3] = p->z;
+	d[4] = uv & 0xffff0000u;
+	d[5] = uv << 16;
+	d[6] = cd[1];
+	d[7] = oargb;
+	sq_commit(d);
+}
+
+// screen area of the triangle (p0, p1, p2) below -BACK_FACE_MARGIN, as in
+// object_draw_projected_body()
+static inline __attribute__((always_inline)) int cp_away(const cp_vertex_t *p0, const cp_vertex_t *p1, const cp_vertex_t *p2) {
+	return render_area_sign * ((p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y)) < -BACK_FACE_MARGIN;
+}
+
+// second triangle (2, 1, 3) of a quad or a strip, as there
+static inline __attribute__((always_inline)) int cp_away2(const cp_vertex_t *p1, const cp_vertex_t *p2, const cp_vertex_t *p3) {
+	return render_area_sign * ((p1->x - p2->x) * (p3->y - p2->y) - (p3->x - p2->x) * (p1->y - p2->y)) < -BACK_FACE_MARGIN;
+}
+
+static void __attribute__((noinline)) CODE_DRAW object_draw_compact(Object *object, vector_t *xform) {
+	const uint8_t *vb = (const uint8_t *)xform;
+	const uint32_t *r = object->compact;
+	int skipped_last = 0; // the last polygon in the view was a skipped back face
+	uint32_t skipped_texture = 0;
+	// next line of the list to ask in advance (the first two were asked by
+	// object_draw), as at step 26
+	const uint8_t *pf = PREF26
+		? (const uint8_t *)(((uintptr_t)r & ~(uintptr_t)31) + 64)
+		: (const uint8_t *)UINTPTR_MAX;
+	uint32_t h;
+
+	render_project_vertices_code(xform, object->vertices_len);
+
+	while (CP_KIND(h = r[0]) != CP_END) {
+		if (pf < (const uint8_t *)r + PREF_AHEAD) {
+			__builtin_prefetch(pf);
+			pf += 32;
+			if (pf < (const uint8_t *)r + PREF_AHEAD) {
+				__builtin_prefetch(pf);
+				pf += 32;
+			}
+		}
+
+		const uint16_t *place = (const uint16_t *)(r + 1);
+		const uint32_t *cd = r + 3;
+		const cp_vertex_t *p0 = (const cp_vertex_t *)(vb + place[0]);
+		const cp_vertex_t *p1 = (const cp_vertex_t *)(vb + place[1]);
+		const cp_vertex_t *p2 = (const cp_vertex_t *)(vb + place[2]);
+		const uint32_t single = h & CP_SINGLE;
+		const uint32_t texture = h & 0xffff;
+		// the triangle to draw: its vertices, their data, the offset color of
+		// the first one
+		const cp_vertex_t *q0, *q1, *q2;
+		const uint32_t *e0, *e1, *e2;
+		uint32_t o0;
+
+		if (CP_KIND(h) == CP_TRI) {
+			r += CP_TRI_WORDS;
+			if ((p0->code | p1->code | p2->code) != 0x1f) {
+				continue; // outside of one side of the view
+			}
+			q0 = p0; q1 = p1; q2 = p2;
+			e0 = cd; e1 = cd + 2; e2 = cd + 4;
+			o0 = (h >> 20) & 1;
+		} else {
+			const cp_vertex_t *p3 = (const cp_vertex_t *)(vb + place[3]);
+			r += CP_QUAD_WORDS;
+			if (CP_KIND(h) == CP_QUAD) {
+				if ((p0->code | p1->code | p2->code | p3->code) != 0x1f) {
+					continue;
+				}
+				if (single && cp_away(p0, p1, p2) && cp_away2(p1, p2, p3)) {
+					skipped_last = 1;
+					skipped_texture = texture;
+					continue;
+				}
+				set_cull(single, 2);
+				send_header(texture);
+				pvr_dr_state_t st = dr_state;
+				cp_send(&st, PVR_CMD_VERTEX, p0, cd, (h >> 20) & 1);
+				cp_send(&st, PVR_CMD_VERTEX, p1, cd + 2, 0);
+				cp_send(&st, PVR_CMD_VERTEX, p2, cd + 4, 0);
+				cp_send(&st, PVR_CMD_VERTEX_EOL, p3, cd + 6, 0);
+				dr_state = st;
+				skipped_last = 0;
+				continue;
+			}
+			// a pair of triangles (see strip_pair_draw)
+			const uint32_t in1 = p0->code | p1->code | p2->code;
+			const uint32_t in2 = p1->code | p2->code | p3->code;
+			if (in1 == 0x1f && in2 == 0x1f) {
+				set_blend((h & CP_BRIGHT) ? RENDER_BLEND_BRIGHTBRIGHT : RENDER_BLEND_NORMAL, 2);
+				if (single && cp_away(p0, p1, p2) && cp_away2(p1, p2, p3)) {
+					skipped_last = 1;
+					skipped_texture = texture;
+					continue;
+				}
+				set_cull(single, 2);
+				send_header(texture);
+				pvr_dr_state_t st = dr_state;
+				cp_send(&st, PVR_CMD_VERTEX, p0, cd, (h >> 20) & 1);
+				cp_send(&st, PVR_CMD_VERTEX, p1, cd + 2, (h >> 21) & 1);
+				cp_send(&st, PVR_CMD_VERTEX, p2, cd + 4, (h >> 22) & 1);
+				cp_send(&st, PVR_CMD_VERTEX_EOL, p3, cd + 6, (h >> 23) & 1);
+				dr_state = st;
+				skipped_last = 0;
+				continue;
+			}
+			if (in1 != 0x1f && in2 != 0x1f) {
+				continue; // both outside of the view
+			}
+			// only one of them in the view: drawn alone, as a triangle
+			const uint8_t *order = (in1 == 0x1f) ? cp_t1_order[CP_PAIR_A(h)] : cp_t2_order[CP_PAIR_K(h)];
+			const cp_vertex_t *p[4] = {p0, p1, p2, p3};
+			q0 = p[order[0]]; q1 = p[order[1]]; q2 = p[order[2]];
+			e0 = cd + 2 * order[0]; e1 = cd + 2 * order[1]; e2 = cd + 2 * order[2];
+			o0 = 1; // GT3
+		}
+
+		// a triangle, as in object_draw_projected_body()
+		set_blend((h & CP_BRIGHT) ? RENDER_BLEND_BRIGHTBRIGHT : RENDER_BLEND_NORMAL, 2);
+		if (single && cp_away(q0, q1, q2)) {
+			skipped_last = 1;
+			skipped_texture = texture;
+			continue;
+		}
+		set_cull(single, 2);
+		send_header(texture);
+		pvr_dr_state_t st = dr_state;
+		cp_send(&st, PVR_CMD_VERTEX, q0, e0, o0);
+		cp_send(&st, PVR_CMD_VERTEX, q1, e1, 0);
+		cp_send(&st, PVR_CMD_VERTEX_EOL, q2, e2, 0);
+		dr_state = st;
+		skipped_last = 0;
+	}
+
+	if (skipped_last) {
+		render_set_cull_backface(true);
+		render_header_only(skipped_texture);
+	}
+	render_set_cull_backface(h & CP_SINGLE);
 }
 
 #if MESURE_AUTO
@@ -1824,13 +2243,20 @@ void CODE_DRAW object_draw(Object *object, mat4_t *mat) {
 	render_set_model_mat(mat);
 	const int split = g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES;
 	vector_t *xform = split ? SPLIT_XFORM(object) : object->xform;
+	// step 27: the compact list of the polygons, when the object has one
+	const int compact = split && COMPACT27 && object->compact;
 	if (split && PREF26) {
 		// step 26: the first polygons, read once the vertices are transformed
-		__builtin_prefetch(object->primitives);
-		__builtin_prefetch((const uint8_t *)object->primitives + 32);
+		const uint8_t *first = compact ? (const uint8_t *)object->compact : (const uint8_t *)object->primitives;
+		__builtin_prefetch(first);
+		__builtin_prefetch(first + 32);
 	}
 	int wtest = xform_all_verts(xform, object->vertices, object->vertices_len);
 	if (split) {
+		if (wtest && compact) {
+			object_draw_compact(object, xform);
+			return;
+		}
 		if (wtest) {
 			// split screen: vertices projected once each (see object_draw_projected)
 			DRAW_SPLIT(object_draw_projected, object, mat, xform);

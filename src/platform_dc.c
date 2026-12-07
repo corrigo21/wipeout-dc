@@ -28,13 +28,24 @@
 __asm__(".section .sub3,\"ax\",@progbits\n\t.globl _mesure_sub3_pad\n_mesure_sub3_pad:\n\t.skip 1152\n\t.previous");
 #endif
 
-// Step 26: the first 1280 bytes of the section .sub4 left empty, before
+// Step 26: the first bytes of the section .sub4 left empty, before
 // render_view_select() (render_dc.c), called during the opaque pass of the
 // scenery each time the next object is drawn in another view: in the code
-// cache, it then lands on lines 40 to 53, those of the drawing of the track
-// (track_face_pad(), render_track_faces() in .sub0), not used during that
-// pass, and not on the code of the scenery (see CODE_DRAW in render.h).
-__asm__(".section .sub4,\"ax\",@progbits\n\t.globl _render_view_pad\n_render_view_pad:\n\t.skip 1280\n\t.previous");
+// cache, it then lands on the lines of the drawing of the track
+// (track_face_pad() in .sub0), not used during that pass, and not on the code
+// of the scenery (see CODE_DRAW in render.h). Step 27: 2048 bytes (lines 64 to
+// 76; 1280 before, lines 40 to 52, now those of render_header_only()).
+__asm__(".section .sub4,\"ax\",@progbits\n\t.globl _render_view_pad\n_render_view_pad:\n\t.skip 2048\n\t.previous");
+
+// Step 27: the first 3232 bytes of the section .sub5 left empty, before
+// object_draw_projected() (object.c, CODE_PROJ), which then takes lines 101 to
+// 183 of the code cache: the end of render_track_faces() and
+// object_draw_compact() (.sub0), which do not run while the ships, the droids
+// and the weapons are drawn; nor in the scenery, where it only draws the few
+// objects without a compact list (and all of them in the measurements, mode
+// ANCIEN: there, object_draw_compact() does not run). outils/cache_code.py
+// checks it.
+__asm__(".section .sub5,\"ax\",@progbits\n\t.globl _object_proj_pad\n_object_proj_pad:\n\t.skip 3232\n\t.previous");
 
 uint16_t old_buttons = 0, rel_buttons = 0;
 

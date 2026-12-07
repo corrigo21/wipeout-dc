@@ -75,6 +75,12 @@ void scene_load(const char *base_path, float sky_y_offset) {
 	Object *obj = scene_objects;
 	while (obj) {
 		mat4_set_translation(obj->mat, obj->origin);
+		// step 27: the polygons in the compact format (split screen), except
+		// for the objects whose colors change (scene_set_start_booms,
+		// scene_pulsate_red_light)
+		if (obj->extent != OBJNAME_START && obj->extent != OBJNAME_REDL) {
+			object_compact_build(obj);
+		}
 
 		if (obj->extent == OBJNAME_START) {
 			error_if(start_booms_len >= SCENE_START_BOOMS_MAX, "SCENE_START_BOOMS_MAX reached");

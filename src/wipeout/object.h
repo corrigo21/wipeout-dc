@@ -373,6 +373,11 @@ typedef struct Object {
 	// step 22: 1 = no sprite and no texture with transparent texels: drawn in
 	// the opaque list in split screen (see scene_draw_objects_split)
 	uint8_t opaque;
+
+	// step 27: the polygons in the compact format drawn by
+	// object_draw_compact() in split screen, NULL if none (see
+	// object_compact_build() in object.c)
+	uint32_t *compact;
 }  Object;
 
 typedef union Prm {
@@ -414,5 +419,9 @@ extern int object_mixed_off; // 1 = objects crossing the near plane drawn as bef
 // nothing of the object is in the view: that of its last primitive. For an
 // object with at least one primitive.
 bool object_final_cull(Object *object);
+
+// Step 27: builds object->compact, for an object of the scenery whose polygons
+// never change (not the start booms nor the red lights)
+void object_compact_build(Object *object);
 
 #endif

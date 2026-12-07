@@ -1395,6 +1395,106 @@ void render_track_begin(void) {
 	track_cache_stamp++;
 }
 
+// -----------------------------------------------------------------------------
+// Step 27: these functions of the scenery placed here, before those of the
+// track, so that in the code cache (see CODE_DRAW) the functions of the track
+// and object_draw_compact() (object.c) follow each other: object_draw_projected()
+// takes their place for the ships (see CODE_PROJ in object.c).
+// Split screen, objects completely in front of the near plane (see
+// object_draw_projected() in object.c): every vertex is clipped and projected
+// once, instead of once for each polygon that uses it, and the polygons are
+// sent already projected.
+
+// Clip code and projection of every vertex, in place: x and y become screen
+// coordinates and z becomes 1/w, exactly as perspdiv() does for each polygon
+// in render_quad_noxform_noclip(). The clip code has the same bits as there
+// (a bit is set when the vertex is inside of that side of the view).
+void CODE_DRAW render_project_vertices(vector_t *v, uint8_t *codes, int count) {
+	for (int i = 0; i < count; i++) {
+		const float x = v[i].x;
+		const float y = v[i].y;
+		const float z = v[i].z;
+		const float w = v[i].w;
+		uint8_t cl = !(z > w);
+		cl = (cl << 1) | !(y > w);
+		cl = (cl << 1) | !(y < -w);
+		cl = (cl << 1) | !(x > w);
+		cl = (cl << 1) | !(x < -w);
+		codes[i] = cl;
+
+		pvr_vertex_t p;
+		p.x = x;
+		p.y = y;
+		perspdiv(&p, w);
+		v[i].x = p.x;
+		v[i].y = p.y;
+		v[i].z = p.z;
+	}
+}
+
+// Step 27: the same clip code and projection, the code written in place of w
+// (an integer: the w of a projected vertex is no longer used), next to x, y
+// and z: object_draw_compact() reads it in the same cache line.
+typedef struct {
+	float x, y, z;
+	uint32_t code;
+} render_coded_vertex_t;
+
+void CODE_DRAW render_project_vertices_code(vector_t *v, int count) {
+	render_coded_vertex_t *out = (render_coded_vertex_t *)v;
+	for (int i = 0; i < count; i++) {
+		const float x = v[i].x;
+		const float y = v[i].y;
+		const float z = v[i].z;
+		const float w = v[i].w;
+		uint32_t cl = !(z > w);
+		cl = (cl << 1) | !(y > w);
+		cl = (cl << 1) | !(y < -w);
+		cl = (cl << 1) | !(x > w);
+		cl = (cl << 1) | !(x < -w);
+
+		pvr_vertex_t p;
+		p.x = x;
+		p.y = y;
+		perspdiv(&p, w);
+		out[i].x = p.x;
+		out[i].y = p.y;
+		out[i].z = p.z;
+		out[i].code = cl;
+	}
+}
+
+// Same header handling as render_quad_noxform_noclip()
+static inline void projected_header(uint16_t texture_index) {
+	int notex = (texture_index == RENDER_NO_TEXTURE);
+
+	if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
+		// ^-- both of these need to be checked at top level, not one with one nested
+		render_state.last_index = texture_index;
+
+		header_refresh(texture_index);
+
+		if(__builtin_expect(notex,0))
+			hdr_send(&chdr_notex[render_state.cull_en]);
+		else
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+	} else if (__builtin_expect(render_state.cull_dirty,0)) {
+		if(__builtin_expect(notex,0))
+			hdr_send(&chdr_notex[render_state.cull_en]);
+		else
+			hdr_send(chdr[texture_index][render_state.cull_en]);
+
+		render_state.cull_dirty = 0;
+	}
+}
+
+// The header that sending a polygon of this texture would send, without the
+// polygon: leaves the graphics chip in the state it would be in if a skipped
+// back face had been sent (see object_draw_projected()).
+void CODE_DRAW render_header_only(uint16_t texture_index) {
+	projected_header(texture_index);
+}
+
 // The first use of a vertex in a view: transformed, tested and projected. Out
 // of line: render_track_faces() stays small in the code cache (8 KB, see
 // CODE_DRAW), and a vertex is only computed once per view.
@@ -2452,39 +2552,6 @@ void  __attribute__((noinline)) render_tri_noxform_noclip(uint16_t texture_index
 	pvr_prim(vs, 96);
 }
 
-// -----------------------------------------------------------------------------
-// Split screen, objects completely in front of the near plane (see
-// object_draw_projected() in object.c): every vertex is clipped and projected
-// once, instead of once for each polygon that uses it, and the polygons are
-// sent already projected.
-
-// Clip code and projection of every vertex, in place: x and y become screen
-// coordinates and z becomes 1/w, exactly as perspdiv() does for each polygon
-// in render_quad_noxform_noclip(). The clip code has the same bits as there
-// (a bit is set when the vertex is inside of that side of the view).
-void CODE_DRAW render_project_vertices(vector_t *v, uint8_t *codes, int count) {
-	for (int i = 0; i < count; i++) {
-		const float x = v[i].x;
-		const float y = v[i].y;
-		const float z = v[i].z;
-		const float w = v[i].w;
-		uint8_t cl = !(z > w);
-		cl = (cl << 1) | !(y > w);
-		cl = (cl << 1) | !(y < -w);
-		cl = (cl << 1) | !(x > w);
-		cl = (cl << 1) | !(x < -w);
-		codes[i] = cl;
-
-		pvr_vertex_t p;
-		p.x = x;
-		p.y = y;
-		perspdiv(&p, w);
-		v[i].x = p.x;
-		v[i].y = p.y;
-		v[i].z = p.z;
-	}
-}
-
 // As render_project_vertices(), for an object that crosses the near plane
 // (object_draw_mixed() in object.c): the projected vertices go to another
 // array, so that the clip coordinates stay available for the polygons that
@@ -2517,30 +2584,6 @@ void CODE_CLIP render_project_vertices_mixed(const vector_t *in, vector_t *out, 
 	}
 }
 
-// Same header handling as render_quad_noxform_noclip()
-static inline void projected_header(uint16_t texture_index) {
-	int notex = (texture_index == RENDER_NO_TEXTURE);
-
-	if (render_state.last_index != texture_index || render_state.cur_mode != last_mode[texture_index]) {
-		// ^-- both of these need to be checked at top level, not one with one nested
-		render_state.last_index = texture_index;
-
-		header_refresh(texture_index);
-
-		if(__builtin_expect(notex,0))
-			hdr_send(&chdr_notex[render_state.cull_en]);
-		else
-			hdr_send(chdr[texture_index][render_state.cull_en]);
-	} else if (__builtin_expect(render_state.cull_dirty,0)) {
-		if(__builtin_expect(notex,0))
-			hdr_send(&chdr_notex[render_state.cull_en]);
-		else
-			hdr_send(chdr[texture_index][render_state.cull_en]);
-
-		render_state.cull_dirty = 0;
-	}
-}
-
 // Sends vs[0..3] (a quad) or vs[0..2] (a triangle), already projected
 void __attribute__((noinline)) render_quad_projected(uint16_t texture_index) {
 	projected_header(texture_index);
@@ -2550,13 +2593,6 @@ void __attribute__((noinline)) render_quad_projected(uint16_t texture_index) {
 void __attribute__((noinline)) render_tri_projected(uint16_t texture_index) {
 	projected_header(texture_index);
 	pvr_prim(vs, 96);
-}
-
-// The header that sending a polygon of this texture would send, without the
-// polygon: leaves the graphics chip in the state it would be in if a skipped
-// back face had been sent (see object_draw_projected()).
-void CODE_DRAW render_header_only(uint16_t texture_index) {
-	projected_header(texture_index);
 }
 
 void  __attribute__((noinline)) render_push_sprite(vec3_t pos, vec2i_t size, uint32_t lcol, uint16_t texture_index) {

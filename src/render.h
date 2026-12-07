@@ -15,6 +15,10 @@
 #define CODE_DRAW __attribute__((section(".sub0"))) // decor, ships, droids, track (split screen)
 #define CODE_CLIP __attribute__((section(".sub1"))) // objects crossing the near plane, clipping
 #define CODE_HUD __attribute__((section(".sub2")))  // HUD of each view (step 20): texts, speedometer
+// Step 27: object_draw_projected() (ships, droids, scenery objects without a
+// compact list), on the lines of the code cache of the track and of
+// object_draw_compact(), which do not run at the same time (see platform_dc.c)
+#define CODE_PROJ __attribute__((section(".sub5")))
 
 typedef enum {
 	RENDER_BLEND_NORMAL,
@@ -131,6 +135,9 @@ extern float render_area_sign;
 #define BACK_FACE_MARGIN 0.01f
 void render_project_vertices(vector_t *v, uint8_t *codes, int count);
 void render_project_vertices_mixed(const vector_t *in, vector_t *out, uint8_t *codes, uint8_t *front, int count);
+// Step 27: as render_project_vertices(), the clip code of each vertex written
+// in place of its w, as an integer (see object_draw_compact() in object.c)
+void render_project_vertices_code(vector_t *v, int count);
 void render_quad_projected(uint16_t texture_index);
 void render_tri_projected(uint16_t texture_index);
 void render_header_only(uint16_t texture_index);
