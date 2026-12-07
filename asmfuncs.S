@@ -14,10 +14,19 @@ _xform_all_verts:
 ! r6 = count
 ! returns:
 ! r0 = wtest (1 for all in front of near-z, 0 otherwise)
+! Step 26: the input vertices are asked from memory xform_pref_ahead bytes
+! further than before (r3 = address of the next vertex + xform_pref_ahead):
+! 64 bytes (4 vertices) instead of the next vertex only, whose line was often
+! already there or would not arrive in time. xform_pref_ahead = 0 does as at
+! step 25 (measurements).
 
 ! pref first input
 ! 0
 	pref	@r5
+	mov.l	.Lxform_pref_ahead, r3
+	mov.l	@r3, r3
+	add	r5, r3
+	add	#16, r3
 ! 2
 	fmov	fr12,	@-r15
 ! 4
@@ -41,7 +50,8 @@ _xform_all_verts:
 !22
 	dt	r6
 !24
-	pref	@r5
+	pref	@r3
+	add	#16,	r3
 
 	! first transform
 ! 26
@@ -57,7 +67,8 @@ _xform_all_verts:
 ! 36
 	add	#4, r5
 ! 38
-	pref	@r5
+	pref	@r3
+	add	#16,	r3
 ! 40
 	dt	r6
 ! 42
@@ -99,7 +110,8 @@ _xform_all_verts:
 ! 76
 	add	#4,	r5
 ! 78
-	pref	@r5
+	pref	@r3
+	add	#16,	r3
 ! 80
 ! Store a vector.
 	ftrv	xmtrx,	fv8
@@ -143,7 +155,8 @@ _xform_all_verts:
 ! 114
 	fldi1	fr3
 ! 116
-	pref	@r5
+	pref	@r3
+	add	#16,	r3
 ! 118
 ! Store another vector.
 	ftrv	xmtrx,	fv0
@@ -184,7 +197,8 @@ _xform_all_verts:
 	add	#4,	r5
 ! 152
 	fldi1	fr7
-	pref	@r5
+	pref	@r3
+	add	#16,	r3
 ! 154
 ! Store a vector.
 	ftrv	xmtrx,	fv4
@@ -377,8 +391,19 @@ _xform_all_verts:
 ! 336
 	fmov	@r15+,	fr12
 ! 338
+	.align 2
+.Lxform_pref_ahead:
+	.long	_xform_pref_ahead
 .xform_all_verts_end:
 	.size	_xform_all_verts,.xform_all_verts_end - _xform_all_verts
+
+! Step 26: how far the vertices are asked in advance (see above)
+	.data
+	.align 2
+.globl _xform_pref_ahead
+_xform_pref_ahead:
+	.long	64
+	.section .sub0,"ax",@progbits
 
 
 ! KallistiOS ##version##

@@ -778,6 +778,24 @@ static inline void set_position(pvr_vertex_t *d, const vector_t *s) {
 #define DIRECT_ON (send >= 1)       // step 18a
 #define VERTICES_DIRECT (send >= 2) // step 18b
 
+// Step 26: the polygons of an object are asked from memory in advance, a
+// line of 32 bytes after the other, up to PREF_AHEAD bytes after the polygon
+// being drawn (at most two lines per polygon). Before, only the line 64 bytes
+// after it: a polygon of the scenery is 60 (GT3) or 76 (GT4) bytes long, about
+// 2 lines, so half the lines were not asked in advance. The vertices to
+// transform (xform_all_verts) are asked 64 bytes in advance instead of 16, the
+// first two lines of the polygons before they are transformed, and the
+// structure of the next object while one is drawn (scene.c). Measurements
+// (MESURE_AUTO): object_pref26 = 0 does as at step 25.
+#define PREF_AHEAD 128
+extern int xform_pref_ahead; // asmfuncs.S: 64 (step 26) or 0 (as at step 25)
+#if MESURE_AUTO
+int object_pref26 = 1;
+#define PREF26 object_pref26
+#else
+#define PREF26 1
+#endif
+
 extern pvr_dr_state_t dr_state;  // render_dc.c
 extern uint8_t last_mode[];      // render_dc.c
 void render_header_only(uint16_t texture_index);
@@ -1091,6 +1109,12 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 	bool final_cull = render_state.cull_en;
 	int skipped_last = 0; // the last polygon in the view was a skipped back face
 	uint16_t skipped_texture = 0;
+	// step 26: next line of the polygons to ask in advance (the first two were
+	// asked by object_draw); the end of memory when it is not done
+	const int pref26 = (send >= 2 && !mixed) ? PREF26 : 0;
+	const uint8_t *pf = pref26
+		? (const uint8_t *)(((uintptr_t)object->primitives & ~(uintptr_t)31) + 64)
+		: (const uint8_t *)UINTPTR_MAX;
 
 	if (mixed) {
 		render_project_vertices_mixed(xform, mixed_vertices, vertex_codes, vertex_front, object->vertices_len);
@@ -1104,6 +1128,15 @@ static inline __attribute__((always_inline)) void object_draw_projected_body(Obj
 		// while this one is handled (pref)
 		if (DIRECT_ON) {
 			__builtin_prefetch((const uint8_t *)poly.ptr + 64);
+		}
+		if (pf < poly.ptr + PREF_AHEAD) {
+			// step 26
+			__builtin_prefetch(pf);
+			pf += 32;
+			if (pf < poly.ptr + PREF_AHEAD) {
+				__builtin_prefetch(pf);
+				pf += 32;
+			}
 		}
 
 		if (type < PRM_TYPE_F3 || type > PRM_TYPE_GT4) {
@@ -1791,6 +1824,11 @@ void CODE_DRAW object_draw(Object *object, mat4_t *mat) {
 	render_set_model_mat(mat);
 	const int split = g.num_players > 1 && !render_classic_path() && object->vertices_len <= PROJECTED_MAX_VERTICES;
 	vector_t *xform = split ? SPLIT_XFORM(object) : object->xform;
+	if (split && PREF26) {
+		// step 26: the first polygons, read once the vertices are transformed
+		__builtin_prefetch(object->primitives);
+		__builtin_prefetch((const uint8_t *)object->primitives + 32);
+	}
 	int wtest = xform_all_verts(xform, object->vertices, object->vertices_len);
 	if (split) {
 		if (wtest) {

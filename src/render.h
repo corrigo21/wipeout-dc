@@ -87,6 +87,11 @@ vec2i_t render_size(void);
 // render_size() then returns the size of the viewport.
 void render_set_viewport(int x, int y, int w, int h);
 void render_reset_viewport(void);
+// Step 26: keeps what drawing needs about the current view (viewport and
+// camera) as view v (0 to 3), and comes back to it later (split screen, opaque
+// pass drawn object by object for all the views: see race_draw_split())
+void render_view_save(int v);
+void render_view_select(int v);
 void render_begin_transparent_list(void);
 // step 22: headers sent as opaque ones (opaque list), and textures that must
 // stay in the transparent list

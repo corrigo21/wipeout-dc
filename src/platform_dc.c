@@ -28,6 +28,14 @@
 __asm__(".section .sub3,\"ax\",@progbits\n\t.globl _mesure_sub3_pad\n_mesure_sub3_pad:\n\t.skip 1152\n\t.previous");
 #endif
 
+// Step 26: the first 1280 bytes of the section .sub4 left empty, before
+// render_view_select() (render_dc.c), called during the opaque pass of the
+// scenery each time the next object is drawn in another view: in the code
+// cache, it then lands on lines 40 to 53, those of the drawing of the track
+// (track_face_pad(), render_track_faces() in .sub0), not used during that
+// pass, and not on the code of the scenery (see CODE_DRAW in render.h).
+__asm__(".section .sub4,\"ax\",@progbits\n\t.globl _render_view_pad\n_render_view_pad:\n\t.skip 1280\n\t.previous");
+
 uint16_t old_buttons = 0, rel_buttons = 0;
 
 extern uint8_t allow_exit;

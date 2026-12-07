@@ -584,6 +584,61 @@ void render_set_viewport(int x, int y, int w, int h) {
 	render_state.last_index = 256;
 }
 
+// Step 26: what drawing an object needs to know about a view (viewport and
+// camera), kept by render_view_save() so that render_view_select() can come
+// back to that view without render_set_viewport() and render_set_view(). Used
+// by the opaque pass of the split screen, where the objects of the scenery are
+// drawn for all the views, object by object (see race_draw_split()).
+typedef struct {
+	mat4_t vp;            // vp_mat
+	mat4_t view;          // view_mat
+	uint32_t clip[8];     // user clip packet of the viewport
+	float ox, oy, hw, hh; // vp_ox, vp_oy, vp_hw, vp_hh
+	float px, py;         // projection_mat.m[0], m[5]
+	vec2i_t size;         // screen_size
+} render_view_t;
+static render_view_t __attribute__((aligned(32))) render_views[4];
+
+void render_view_save(int v) {
+	// keeps the empty space before render_view_select() in .sub4 (platform_dc.c),
+	// which the link would otherwise remove (unused section)
+	extern char render_view_pad[];
+	__asm__ __volatile__("" : : "r"(render_view_pad));
+	render_view_t *s = &render_views[v];
+	s->vp = vp_mat;
+	s->view = view_mat;
+	memcpy(s->clip, vp_clip_pkt, sizeof(s->clip));
+	s->ox = vp_ox;
+	s->oy = vp_oy;
+	s->hw = vp_hw;
+	s->hh = vp_hh;
+	s->px = projection_mat.m[0];
+	s->py = projection_mat.m[5];
+	s->size = screen_size;
+}
+
+// Back to view v. The headers and the state of drawing do not change (same
+// user clip mode, depth, mirror for all the 3D views): only the user clip of
+// the viewport is sent again, and a new header before the next polygon, as
+// after render_set_viewport(). In .sub4, after 1280 empty bytes (platform_dc.c).
+void __attribute__((noinline, section(".sub4"))) render_view_select(int v) {
+	const render_view_t *s = &render_views[v];
+	vp_mat = s->vp;
+	view_mat = s->view;
+	vp_ox = s->ox;
+	vp_oy = s->oy;
+	vp_hw = s->hw;
+	vp_hh = s->hh;
+	projection_mat.m[0] = s->px;
+	projection_mat.m[5] = s->py;
+	screen_size = s->size;
+	if (vp_split) {
+		ta_send(s->clip, 1); // as pvr_prim(vp_clip_pkt, 32) in render_set_viewport()
+	}
+	frustum_dirty = 1;
+	render_state.last_index = 256;
+}
+
 // once per view: apart, so that render_sphere_frustum stays small in the code cache
 static void __attribute__((noinline)) frustum_update(void) {
 	// M = vp_mat * view_mat, world space -> clip space (column major: the

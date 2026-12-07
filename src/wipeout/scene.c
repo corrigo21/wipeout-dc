@@ -180,6 +180,15 @@ static void scene_find_opaque_objects(void) {
 	}
 }
 
+// Step 26: the structure of the next object asked from memory in advance
+// (measurements: object_pref26 = 0, as at step 25; see object.c)
+#if MESURE_AUTO
+extern int object_pref26;
+#define SCENE_PREF_NEXT object_pref26
+#else
+#define SCENE_PREF_NEXT 1
+#endif
+
 // Step 22: objects kept by pass 1 of scene_draw_objects_split for pass 2
 #define SCENE_KEPT_MAX 512
 static Object *scene_kept[4][SCENE_KEPT_MAX];
@@ -216,8 +225,13 @@ static uint16_t scene_cell_objects[SCENE_OBJECTS_MAX];
 static scene_cell_t __attribute__((aligned(32))) scene_cells[SCENE_CELLS_MAX];
 static int scene_cells_len;
 static int scene_objects_len;
-static uint8_t scene_visible[SCENE_OBJECTS_MAX];
-static Object *scene_seen[SCENE_OBJECTS_MAX]; // visible objects of the view, in list order
+static uint8_t scene_visible[SCENE_OBJECTS_MAX]; // bit v: visible in view v (step 26)
+// visible objects of the view, in list order, and the view of each (step 26:
+// the opaque objects seen in all the views, object by object, see
+// scene_pairs_build)
+static Object *scene_seen[SCENE_OBJECTS_MAX * 4];
+static uint8_t scene_seen_view[SCENE_OBJECTS_MAX * 4];
+static int scene_pairs_len;
 
 static void scene_build_cells(void) {
 	int n = 0;
@@ -310,15 +324,22 @@ static inline __attribute__((always_inline)) int scene_sphere_in_view(const floa
 }
 
 // Fills scene_seen[] with the objects seen from camera, in list order, and
-// returns their number. Called once per view before drawing: it runs alone, so
-// it does not need a place in the code cache shared with the drawing code.
-static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist, int frustum) {
+// returns their number (view: the view of these objects in scene_seen_view[]).
+// Called once per view before drawing: it runs alone, so it does not need a
+// place in the code cache shared with the drawing code.
+// Step 26, all_views = 1: only sets bit view of scene_visible[] for the
+// objects seen (the bits of the other views are kept, and all are cleared for
+// view 0); scene_pairs_build() then makes the list, once for all the views.
+static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist, int frustum, int view, int all_views) {
 	vec3_t cam_pos = camera->position;
 	vec3_t cam_dir = camera_forward(camera);
 	const float (*planes)[4] = render_frustum_planes();
 	float maxdist = sqrtf(drawdist) * 1.01f + 64.0f;
+	const uint8_t bit = 1 << view;
 
-	memset(scene_visible, 0, scene_objects_len);
+	if (!all_views || view == 0) {
+		memset(scene_visible, 0, scene_objects_len);
+	}
 	for (int c = 0; c < scene_cells_len; c++) {
 		const scene_cell_t *cell = &scene_cells[c];
 		vec3_t center = vec3(cell->x, cell->y, cell->z);
@@ -345,18 +366,132 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 				dist_sq < drawdist &&
 				(!frustum || scene_sphere_in_view(planes, origin, s->r * 1.75f))
 			) {
-				scene_visible[i] = 1;
+				scene_visible[i] |= bit;
 			}
 		}
+	}
+	if (all_views) {
+		return 0;
 	}
 
 	int seen = 0;
 	for (int i = 0; i < scene_objects_len; i++) {
 		if (scene_visible[i]) {
+			scene_seen_view[seen] = view;
 			scene_seen[seen++] = scene_object_at[i];
 		}
 	}
 	return seen;
+}
+
+// scenery/object draw distance for the ship of the current viewport
+static inline float scene_drawdist(void) {
+	return g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
+}
+
+// -----------------------------------------------------------------------------
+// Step 26: in split screen, the opaque objects of the scenery are drawn for
+// all the views, object by object, instead of view by view: an object seen in
+// several views is read from memory once (its polygons, its vertices) and
+// drawn for each of them while it is in the data cache. The image is the same:
+// each tile of the screen belongs to one view only, and the polygons of a view
+// reach the graphics chip in the same order as before (objects in list order,
+// the sky of each view before its objects). Between two objects that are not
+// drawn in the same view, render_view_select() changes the view.
+// race_draw_split(): for each view, its sky, then scene_cull_view() and
+// render_view_save(); then scene_pairs_build() and
+// scene_draw_objects_split(camera, last view, 3).
+
+// Objects seen from camera in view (bit view of scene_visible[])
+void scene_cull_view(camera_t *camera, int view) {
+	scene_cull(camera, scene_drawdist(), 1, view, 1);
+}
+
+// The list of the pass 3: (object, view) of every opaque object seen. In each
+// view, the objects come in list order, as before. An object seen in several
+// views is drawn in all of them one after the other (it stays in the data
+// cache). An object seen in one view only waits in scene_waiting[view] until
+// an object seen in several views, including that one, comes (or the end of
+// the list): the objects of a view are then drawn together, without a change
+// of view between two of them. The objects that are not opaque are kept for
+// pass 2 of their views, in list order, as by pass 1.
+static Object *scene_waiting[4][SCENE_OBJECTS_MAX];
+static int scene_waiting_len[4];
+
+static inline int scene_pair_add(int n, Object *o, int v) {
+	scene_seen[n] = o;
+	scene_seen_view[n] = v;
+	return n + 1;
+}
+
+// the objects waiting in view v, then none
+static int scene_waiting_flush(int n, int v) {
+	for (int k = 0; k < scene_waiting_len[v]; k++) {
+		n = scene_pair_add(n, scene_waiting[v][k], v);
+	}
+	scene_waiting_len[v] = 0;
+	return n;
+}
+
+void scene_pairs_build(int num_views) {
+	int n = 0;
+	int cur = num_views - 1; // the view set when pass 3 begins
+	for (int v = 0; v < num_views; v++) {
+		scene_kept_len[v] = 0;
+		scene_waiting_len[v] = 0;
+	}
+	for (int i = 0; i < scene_objects_len; i++) {
+		unsigned m = scene_visible[i];
+		if (!m) {
+			continue;
+		}
+		Object *o = scene_object_at[i];
+		if (!o->opaque) {
+			for (int v = 0; v < num_views; v++) {
+				if ((m >> v) & 1) {
+					if (scene_kept_len[v] < SCENE_KEPT_MAX) {
+						scene_kept[v][scene_kept_len[v]++] = o;
+					}
+				}
+			}
+			continue;
+		}
+		if ((m & (m - 1)) == 0) {
+			// seen in one view only: waits
+			int v = __builtin_ctz(m);
+			scene_waiting[v][scene_waiting_len[v]++] = o;
+			continue;
+		}
+		// seen in several views: first the objects waiting in these views
+		// (the current view first), the last of them becoming the current view
+		if (((m >> cur) & 1) && scene_waiting_len[cur]) {
+			n = scene_waiting_flush(n, cur);
+		}
+		for (int v = 0; v < num_views; v++) {
+			if (((m >> v) & 1) && scene_waiting_len[v]) {
+				n = scene_waiting_flush(n, v);
+				cur = v;
+			}
+		}
+		// then this object in each of them, the current view first
+		if ((m >> cur) & 1) {
+			n = scene_pair_add(n, o, cur);
+			m &= ~(1u << cur);
+		}
+		for (int v = 0; m; v++) {
+			if ((m >> v) & 1) {
+				n = scene_pair_add(n, o, v);
+				m &= ~(1u << v);
+				cur = v;
+			}
+		}
+	}
+	// the objects still waiting, the current view first
+	n = scene_waiting_flush(n, cur);
+	for (int v = 0; v < num_views; v++) {
+		n = scene_waiting_flush(n, v);
+	}
+	scene_pairs_len = n;
 }
 
 #if MESURE_AUTO
@@ -367,9 +502,11 @@ int scene_cull_old = 0;
 
 // Draws the objects of the scenery seen from camera. Pass 0: all of them (one
 // list). Split screen, step 22: pass 1 draws the opaque objects visible in
-// viewport view and keeps the others, pass 2 draws the ones kept. One function
-// for the three, so that the code of the scenery loop stays small in the
-// instruction cache (CODE_DRAW).
+// viewport view and keeps the others, pass 2 draws the ones kept. Step 26:
+// pass 3 draws the opaque objects of all the views, object by object (list of
+// scene_pairs_build(); view: the view set when it begins), instead of pass 1.
+// One function for all, so that the code of the scenery loop stays small in
+// the instruction cache (CODE_DRAW).
 void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	if (pass == 2) {
 		for (int i = 0; i < scene_kept_len[view]; i++) {
@@ -380,11 +517,11 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	}
 
 	// scenery/object draw distance for the ship of the current viewport
-	float drawdist = g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
+	float drawdist = scene_drawdist();
 
 	// In split screen, the objects outside the viewport are culled too.
 	int frustum = pass || !(g.num_players < 2 || render_classic_path());
-	int keep = pass; // pass 1: keep the objects that are not opaque
+	int keep = pass; // passes 1 and 3: keep the objects that are not opaque
 	int kept = 0;
 
 #if MESURE_AUTO && MESURE_SCENE_OLD
@@ -416,20 +553,31 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	}
 #endif
 
-	int seen = scene_cull(camera, drawdist, frustum);
+	int seen = (pass == 3) ? scene_pairs_len : scene_cull(camera, drawdist, frustum, view, 0);
+	int cur = view;
 	for (int i = 0; i < seen; i++) {
 		// one loop for the passes: without this, the compiler would make a
 		// copy of the loop for each value of keep (code cache)
 		__asm__("" : "+r"(keep));
 		Object *object = scene_seen[i];
 		if (!keep || object->opaque) {
+			const int v = scene_seen_view[i];
+			if (v != cur) {
+				// pass 3: the next object is drawn in another view
+				cur = v;
+				render_view_select(v);
+			}
+			if (SCENE_PREF_NEXT && i + 1 < seen) {
+				// step 26: its object structure in the cache by the time it is drawn
+				__builtin_prefetch(scene_seen[i + 1]);
+			}
 			object_draw(object, object->mat);
 		}
 		else if (kept < SCENE_KEPT_MAX) {
 			scene_kept[view][kept++] = object;
 		}
 	}
-	if (pass) {
+	if (pass == 1) {
 		scene_kept_len[view] = kept;
 	}
 }
