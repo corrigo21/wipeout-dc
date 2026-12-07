@@ -76,6 +76,46 @@ static void button_quit(menu_t *menu, int data) {
 	menu_confirm(menu, "ARE YOU SURE YOU", "WANT TO QUIT", "YES", "NO", button_quit_confirm);
 }
 
+// Several players, single race: leave the race for the circuits or the ships
+// page of the main menu, from the pause menu (any player who paused) or after
+// the results. The main menu opens on that page, see main_menu_set_start().
+static void leave_race_to_main_menu(main_menu_start_t start) {
+	main_menu_set_start(start);
+	render_state.in_race = 0;
+	sfx_music_pause();
+	game_set_scene(GAME_SCENE_MAIN_MENU);
+}
+
+static bool race_can_change_circuit_or_ship(void) {
+	return g.num_players > 1 && g.race_type == RACE_TYPE_SINGLE;
+}
+
+static void button_change_circuit_confirm(menu_t *menu, int data) {
+	if (data) {
+		leave_race_to_main_menu(MAIN_MENU_START_CIRCUITS);
+	}
+	else {
+		menu_pop(menu);
+	}
+}
+
+static void button_change_circuit(menu_t *menu, int data) {
+	menu_confirm(menu, "ARE YOU SURE YOU", "WANT TO CHANGE CIRCUIT", "YES", "NO", button_change_circuit_confirm);
+}
+
+static void button_change_ship_confirm(menu_t *menu, int data) {
+	if (data) {
+		leave_race_to_main_menu(MAIN_MENU_START_SHIPS);
+	}
+	else {
+		menu_pop(menu);
+	}
+}
+
+static void button_change_ship(menu_t *menu, int data) {
+	menu_confirm(menu, "ARE YOU SURE YOU", "WANT TO CHANGE SHIP", "YES", "NO", button_change_ship_confirm);
+}
+
 static void button_music_track(menu_t *menu, int data) {
 	sfx_music_mode(SFX_MUSIC_LOOP);
 	sfx_music_play(data);
@@ -137,6 +177,10 @@ menu_t *pause_menu_init(int player) {
 	}
 	menu_page_add_button(page, 0, "CONTINUE", button_continue);
 	menu_page_add_button(page, 0, "RESTART", button_restart);
+	if (race_can_change_circuit_or_ship()) {
+		menu_page_add_button(page, 0, "CHANGE CIRCUIT", button_change_circuit);
+		menu_page_add_button(page, 0, "CHANGE SHIP", button_change_ship);
+	}
 	menu_page_add_button(page, 0, "QUIT", button_quit);
 	menu_page_add_button(page, 0, "MUSIC", button_music);
 	return ingame_menu;
@@ -324,14 +368,11 @@ static void button_race_results_next(menu_t *menu, int data) {
 		race_restart();
 		return;
 	}
-	main_menu_set_start(
+	leave_race_to_main_menu(
 		data == RESULTS_NEXT_CIRCUIT ? MAIN_MENU_START_CIRCUITS :
 		data == RESULTS_NEXT_SHIPS ? MAIN_MENU_START_SHIPS :
 		MAIN_MENU_START_TITLE
 	);
-	render_state.in_race = 0;
-	sfx_music_pause();
-	game_set_scene(GAME_SCENE_MAIN_MENU);
 }
 
 static void button_race_results_continue(menu_t *menu, int data) {
