@@ -102,6 +102,7 @@ section_t *track_nearest_section_qy(vec3_t pos,  section_t *section, float *dist
 
 struct camera_t;
 void track_draw(struct camera_t *camera);
+void track_draw_later(int view);
 
 void track_cycle_pickups(void);
 

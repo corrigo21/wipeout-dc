@@ -1602,6 +1602,47 @@ void __attribute__((noinline)) CODE_DRAW track_face_pad(uint16_t texture_index, 
 	quad_send(texture_index, 4, 1);
 }
 
+// Step 29: while the track is drawn in the opaque list (render_op 1, see
+// race_draw_split), the faces that must stay in the transparent list (pads:
+// their second quad is blended; faces with a texture that has transparent
+// texels: f->pad 2) are not drawn but noted for their view, with the clipping
+// state of their section; render_track_later_draw() draws them in the
+// transparent list, at the place of the track in the order of this list.
+typedef struct {
+	const render_track_face_t *f;
+	const pvr_vertex_t *verts;
+	int clip_free;
+} track_later_t;
+static track_later_t track_later[RENDER_VIEWS_MAX][RENDER_TRACK_LATER_MAX];
+static int track_later_len[RENDER_VIEWS_MAX];
+static int track_later_view = 0;
+
+void render_track_later_begin(int view) {
+	track_later_view = view;
+	track_later_len[view] = 0;
+}
+
+void render_track_later_draw(int view) {
+	render_track_begin(); // the vertices projected again, for this view
+	for (int i = 0; i < track_later_len[view]; i++) {
+		const track_later_t *e = &track_later[view][i];
+		render_set_clip_free(e->clip_free);
+		render_track_faces(e->f, e->verts, 1);
+	}
+	render_set_clip_free(0);
+}
+
+static void __attribute__((noinline)) track_later_note(const render_track_face_t *f, const pvr_vertex_t *face_verts) {
+	const int n = track_later_len[track_later_view];
+	if (n < RENDER_TRACK_LATER_MAX) { // always (see track_load)
+		track_later_t *e = &track_later[track_later_view][n];
+		e->f = f;
+		e->verts = face_verts;
+		e->clip_free = render_clip_free;
+		track_later_len[track_later_view] = n + 1;
+	}
+}
+
 // Step 25: the faces of one section. Same tests, same headers and same bytes as
 // render_track_quad() at step 24 (vs[] and render_quad() for the faces that
 // cross the near plane, quad_send() for the pads), but each face is read from
@@ -1627,6 +1668,12 @@ void CODE_DRAW render_track_faces(const render_track_face_t *f, const pvr_vertex
 		const track_vertex_t *t3 = track_vertex_get(f->vidx[3]);
 		const uint16_t texture_index = f->texture;
 
+		if (__builtin_expect(f->pad, 0) && render_op) {
+			// step 29: drawn later, in the transparent list
+			track_later_note(f, face_verts);
+			continue;
+		}
+
 		if (!render_clip_free) {
 			// completely outside of one of the planes: nothing to draw
 			if ((t0->cl | t1->cl | t2->cl | t3->cl) != 0x3f) {
@@ -1642,7 +1689,7 @@ void CODE_DRAW render_track_faces(const render_track_face_t *f, const pvr_vertex
 			}
 		}
 
-		if (__builtin_expect(f->pad, 0)) {
+		if (__builtin_expect(f->pad == 1, 0)) {
 			// boost or item pad (a few per view)
 			track_face_pad(texture_index, face_verts, t0, t1, t2, t3);
 			continue;

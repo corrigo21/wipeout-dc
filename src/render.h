@@ -157,8 +157,18 @@ typedef struct {
 	uint32_t argb;    // color of the 4 vertices (track_face_set_color)
 	uint16_t texture; // texture index (first texture of the track + face texture)
 	uint8_t flip;     // 1 = FACE_FLIP_TEXTURE (texture coordinates)
-	uint8_t pad;      // 1 = boost or item pad (face_verts[0].oargb > 2)
+	uint8_t pad;      // 1 = boost or item pad (face_verts[0].oargb > 2),
+	                  // 2 = texture with transparent texels (step 29)
 } render_track_face_t;
+
+// Step 29: split screen, the track in the opaque list. render_track_later_begin()
+// before drawing the track of a view with render_set_op(1): the faces with
+// pad != 0 are noted; render_track_later_draw() draws them later, in the
+// transparent list (same view and matrices).
+#define RENDER_VIEWS_MAX 4
+#define RENDER_TRACK_LATER_MAX 512
+void render_track_later_begin(int view);
+void render_track_later_draw(int view);
 
 // Draws count faces that follow each other: faces[0..count-1], whose vertices
 // are face_verts[0 .. 4 * count - 1]

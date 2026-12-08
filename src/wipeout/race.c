@@ -176,10 +176,21 @@ int race_scene_by_object = 1;
 #define race_scene_by_object 1
 #endif
 
+// Step 29: 1 = the track is drawn in the opaque list (pass 1, after the
+// scenery), except its pads and its faces with transparent texels, drawn in
+// the transparent list at the place of the track; 0 = all the track in the
+// transparent list, as at step 27 (measurements, MESURE_AUTO).
+#if MESURE_AUTO
+int race_opaque_track = 1;
+#else
+#define race_opaque_track 1
+#endif
+
 static void race_draw_split(void) {
 	int x, y, w, h;
 	const int opaque_scene = race_opaque_scene && !render_classic_path();
 	const int by_object = opaque_scene && race_scene_by_object;
+	const int opaque_track = opaque_scene && race_opaque_track;
 
 	// Pass 1, opaque list: the sky of every viewport, and (step 22) its opaque
 	// objects of the scenery
@@ -212,6 +223,24 @@ static void race_draw_split(void) {
 		scene_draw_objects_split(camera_of_player(g.num_players - 1), g.num_players - 1, 3);
 		render_set_op(0);
 	}
+	if (opaque_track) {
+		// step 29: the track of every view, after the scenery: where a face of
+		// the track and a polygon of the scenery have the same depth, the
+		// scenery stays in front, as when the track was in the transparent list
+		render_set_op(1);
+		for (int p = 0; p < g.num_players; p++) {
+			race_viewport_rect(p, &x, &y, &w, &h);
+			render_set_viewport(x, y, w, h);
+			camera_t *camera = camera_of_player(p);
+			g.render_pilot = g.human_pilot[p];
+			render_set_view(camera->position, camera->angle);
+			render_track_later_begin(p);
+			render_set_cull_backface(false);
+			track_draw(camera);
+			render_set_cull_backface(true);
+		}
+		render_set_op(0);
+	}
 
 	// Pass 2, transparent list: everything else, viewport by viewport
 	render_begin_transparent_list();
@@ -234,7 +263,12 @@ static void race_draw_split(void) {
 		}
 
 		render_set_cull_backface(false);
-		track_draw(camera);
+		if (opaque_track) {
+			track_draw_later(p); // step 29: the faces kept for this list
+		}
+		else {
+			track_draw(camera);
+		}
 		render_set_cull_backface(true);
 
 		ships_draw();

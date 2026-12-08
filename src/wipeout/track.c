@@ -175,6 +175,7 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 
 	uint32_t p = 0;
 	track_face_t *tf = g.track.faces;
+	int later_count = 0; // step 29: faces kept in the transparent list
 
 	for (int i = 0; i < g.track.face_count; i++) {
 		int vi0 = get_i16(bytes, &p);
@@ -330,6 +331,10 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 		df->texture = g.track.textures.start + tf->texture;
 		df->flip = flags_is(tf->flags, FACE_FLIP_TEXTURE) ? 1 : 0;
 		df->pad = tf_verts[0].oargb > 2;
+		if (!df->pad && render_texture_has_transparency(df->texture)) {
+			df->pad = 2; // step 29: stays in the transparent list
+		}
+		later_count += (df->pad != 0);
 		for (int k = 0; k < 4; k++) {
 			error_if(tf_verts[k].u != render_track_u[df->flip][k] || tf_verts[k].v != render_track_v[df->flip][k] || tf_verts[k].argb != df->argb,
 				"track face %d: record differs from its vertices", i);
@@ -337,6 +342,8 @@ void track_load_faces(char *file_name, vec3_t *vertices) {
 
 		tf++;
 	}
+	// step 29: a view notes at most all of them (render_track_later_begin)
+	error_if(later_count > RENDER_TRACK_LATER_MAX, "track: %d faces for the transparent list", later_count);
 
 	mem_temp_free(bytes);
 }
@@ -857,6 +864,15 @@ void CODE_DRAW track_draw(camera_t *camera) {
 			track_draw_section(&g.track.sections[i]);
 		}
 	}
+	STAT_TRACK_END(g.ships[g.render_pilot].player_index);
+}
+
+// Step 29: the faces of the track noted by track_draw() in the opaque list,
+// drawn in the transparent list (same view)
+void track_draw_later(int view) {
+	STAT_TRACK_BEGIN();
+	render_set_model_ident();
+	render_track_later_draw(view);
 	STAT_TRACK_END(g.ships[g.render_pilot].player_index);
 }
 
