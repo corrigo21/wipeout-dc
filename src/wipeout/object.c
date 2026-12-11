@@ -1378,7 +1378,8 @@ static void __attribute__((noinline)) CODE_CLIP object_draw_mixed(Object *object
 // flags, its pair, and reads the clip codes in a separate array. For each
 // object of the scenery whose polygons never change (all but the start booms
 // and the red lights, whose colors change), object_compact_build() makes, when
-// the circuit is loaded, a list of records:
+// the circuit is loaded, a list of records (step 31: also for the models of the
+// ships, when they are loaded, see ships_load):
 //  - one header word: texture (bits 0-15), kind (bits 16-17: CP_TRI, CP_QUAD,
 //    CP_PAIR, or CP_END at the end of the list), single sided (CP_SINGLE),
 //    blend mode of a triangle or a pair (CP_BRIGHT: RENDER_BLEND_BRIGHTBRIGHT,

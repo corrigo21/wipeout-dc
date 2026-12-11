@@ -50,6 +50,11 @@ void ships_load(void) {
 		collision_model = collision_model->next;
 
 		ship_init_exhaust_plume(&g.ships[ship_index]);
+		// step 31: the polygons of the model in the compact format of step 27
+		// (split screen). Made after ship_init_exhaust_plume(), which sets the
+		// colors of the engine polygons once for all; the plume moves vertices
+		// only, which object_draw() transforms each time.
+		object_compact_build(g.ships[ship_index].model);
 	}
 
 	error_if(object_index != len(g.ships), "Expected %d ship models, got %d", len(g.ships), object_index);
@@ -515,11 +520,24 @@ void ship_reset_exhaust_plume(ship_t* self)
 	}
 }
 
+#if MESURE_AUTO
+int object_compact31 = 1; // measurements: 0 = ships drawn as at step 29
+#endif
+
 void ship_draw(ship_t *self, int psec) {
 	if (!psec)
 		return;
 
+#if MESURE_AUTO
+	uint32_t *compact = self->model->compact;
+	if (!object_compact31) {
+		self->model->compact = NULL;
+	}
 	object_draw(self->model, self->mat);
+	self->model->compact = compact;
+#else
+	object_draw(self->model, self->mat);
+#endif
 }
 
 #include <kos.h>

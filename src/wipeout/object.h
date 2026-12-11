@@ -420,8 +420,9 @@ extern int object_mixed_off; // 1 = objects crossing the near plane drawn as bef
 // object with at least one primitive.
 bool object_final_cull(Object *object);
 
-// Step 27: builds object->compact, for an object of the scenery whose polygons
-// never change (not the start booms nor the red lights)
+// Step 27: builds object->compact, for an object whose polygons never change:
+// the scenery (not the start booms nor the red lights) and, since step 31, the
+// models of the ships
 void object_compact_build(Object *object);
 
 #endif
