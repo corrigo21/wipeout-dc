@@ -192,7 +192,7 @@ static void scene_find_opaque_objects(void) {
 extern int object_pref26;
 #define SCENE_PREF_NEXT object_pref26
 #else
-#define SCENE_PREF_NEXT 1
+#define SCENE_PREF_NEXT 0 // step 32, see object.c
 #endif
 
 // Step 22: objects kept by pass 1 of scene_draw_objects_split for pass 2

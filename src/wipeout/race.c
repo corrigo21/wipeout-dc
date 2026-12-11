@@ -170,10 +170,14 @@ int race_opaque_scene = 1;
 // Step 26: 1 = the opaque objects of the scenery are drawn for all the views
 // object by object (pass 3 of scene_draw_objects_split, see scene.c), 0 = view
 // by view as at step 25 (measurements, MESURE_AUTO).
+// Step 32: 0. On the console, object by object froze the whole console at 3
+// and 4 players (black box of diag33: the scenery pass object by object, about
+// 160 changes of the user clip per image); view by view (diag33b) finished the
+// 7 circuits at 3 and 4 players, as fast (SUIVI, "Gels de la console").
 #if MESURE_AUTO
-int race_scene_by_object = 1;
+int race_scene_by_object = 0;
 #else
-#define race_scene_by_object 1
+#define race_scene_by_object 0
 #endif
 
 // Step 29: 1 = the track is drawn in the opaque list (pass 1, after the

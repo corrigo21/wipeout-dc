@@ -790,11 +790,13 @@ static inline void set_position(pvr_vertex_t *d, const vector_t *s) {
 // (MESURE_AUTO): object_pref26 = 0 does as at step 25.
 #define PREF_AHEAD 128
 extern int xform_pref_ahead; // asmfuncs.S: 64 (step 26) or 0 (as at step 25)
+// Step 32: 0, as diag33b, which ran the 7 circuits at 3 and 4 players on the
+// console without freezing (see race_scene_by_object, race.c).
 #if MESURE_AUTO
-int object_pref26 = 1;
+int object_pref26 = 0;
 #define PREF26 object_pref26
 #else
-#define PREF26 1
+#define PREF26 0
 #endif
 
 extern pvr_dr_state_t dr_state;  // render_dc.c
