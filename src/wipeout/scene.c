@@ -239,6 +239,103 @@ static Object *scene_seen[SCENE_OBJECTS_MAX * 4];
 static uint8_t scene_seen_view[SCENE_OBJECTS_MAX * 4];
 static int scene_pairs_len;
 
+// Step 33: the box of the vertices of each object (center and half sizes, in
+// world space), for the test "outside the view" of scene_cull(). The sphere of
+// that test (radius 1.75 x the largest coordinate of a vertex) is about 1.5
+// times larger than the object: objects near the sides of a view passed it
+// with no polygon in the view, their vertices transformed for nothing (study
+// on the cameras recorded at step 28: 6 to 13 % of the vertices of the
+// scenery). An object whose box is completely outside one side of the view
+// has all its vertices outside of that side: none of its polygons would be
+// drawn (each one is skipped by its clip code), the image is the same.
+typedef struct {
+	float x, y, z, pad0;
+	float ex, ey, ez, pad1;
+} scene_box_t;
+static scene_box_t __attribute__((aligned(32))) scene_boxes[SCENE_OBJECTS_MAX];
+// margin of the test, in world units (rounding of the planes and of the clip
+// codes computed from the transformed vertices)
+#define SCENE_BOX_MARGIN 16.0f
+
+#if MESURE_AUTO
+int scene_box33 = 1; // measurements: 0 = without the test of the boxes, as at step 32
+#else
+#define scene_box33 1
+#endif
+
+static void scene_box_build(scene_box_t *b, const Object *o) {
+	*b = (scene_box_t){o->origin.x, o->origin.y, o->origin.z, 0, 0, 0, 0, 0};
+	// sprites (trees...) are bigger than their vertex: no box, only the sphere
+	Prm poly = {.primitive = o->primitives};
+	for (int i = 0; i < o->primitives_len; i++) {
+		int size = 0;
+		switch (poly.primitive->type) {
+		case PRM_TYPE_F3:  size = sizeof(F3); break;
+		case PRM_TYPE_F4:  size = sizeof(F4); break;
+		case PRM_TYPE_G3:  size = sizeof(G3); break;
+		case PRM_TYPE_G4:  size = sizeof(G4); break;
+		case PRM_TYPE_FT3: size = sizeof(FT3); break;
+		case PRM_TYPE_FT4: size = sizeof(FT4); break;
+		case PRM_TYPE_GT3: size = sizeof(GT3); break;
+		case PRM_TYPE_GT4: size = sizeof(GT4); break;
+		default:
+			b->ex = b->ey = b->ez = 1e30f;
+			return;
+		}
+		poly.ptr += size;
+	}
+	if (o->vertices_len <= 0) {
+		return;
+	}
+	if (o->extent == OBJNAME_DONKEY) {
+		// the oil pumps turn (scene_move_oil_pump): a cube that holds the
+		// sphere of the vertices around the origin, in any position
+		float r = 0;
+		for (int i = 0; i < o->vertices_len; i++) {
+			const vector_t *v = &o->vertices[i];
+			float d = sqrtf(v->x * v->x + v->y * v->y + v->z * v->z);
+			if (d > r) r = d;
+		}
+		b->ex = b->ey = b->ez = r;
+		return;
+	}
+	float lo_x = o->vertices[0].x, hi_x = lo_x;
+	float lo_y = o->vertices[0].y, hi_y = lo_y;
+	float lo_z = o->vertices[0].z, hi_z = lo_z;
+	for (int i = 1; i < o->vertices_len; i++) {
+		const vector_t *v = &o->vertices[i];
+		if (v->x < lo_x) lo_x = v->x;
+		if (v->x > hi_x) hi_x = v->x;
+		if (v->y < lo_y) lo_y = v->y;
+		if (v->y > hi_y) hi_y = v->y;
+		if (v->z < lo_z) lo_z = v->z;
+		if (v->z > hi_z) hi_z = v->z;
+	}
+	b->x += (lo_x + hi_x) * 0.5f;
+	b->y += (lo_y + hi_y) * 0.5f;
+	b->z += (lo_z + hi_z) * 0.5f;
+	b->ex = (hi_x - lo_x) * 0.5f;
+	b->ey = (hi_y - lo_y) * 0.5f;
+	b->ez = (hi_z - lo_z) * 0.5f;
+}
+
+// 0 = the box is completely outside of one side of the view (an: absolute
+// values of the normals of the planes)
+static inline __attribute__((always_inline)) int scene_box_in_view(const float (*planes)[4], const float (*an)[3], const scene_box_t *b) {
+	for (int i = 0; i < 6; i++) {
+		float d =
+			planes[i][0] * b->x +
+			planes[i][1] * b->y +
+			planes[i][2] * b->z +
+			planes[i][3];
+		float e = an[i][0] * b->ex + an[i][1] * b->ey + an[i][2] * b->ez;
+		if (d < -e - SCENE_BOX_MARGIN) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 static void scene_build_cells(void) {
 	int n = 0;
 	float min_x = 0, max_x = 0, min_z = 0, max_z = 0;
@@ -246,6 +343,7 @@ static void scene_build_cells(void) {
 		error_if(n >= SCENE_OBJECTS_MAX, "SCENE_OBJECTS_MAX reached");
 		scene_spheres[n] = (scene_sphere_t){o->origin.x, o->origin.y, o->origin.z, o->radius};
 		scene_object_at[n] = o;
+		scene_box_build(&scene_boxes[n], o);
 		if (n == 0 || o->origin.x < min_x) min_x = o->origin.x;
 		if (n == 0 || o->origin.x > max_x) max_x = o->origin.x;
 		if (n == 0 || o->origin.z < min_z) min_z = o->origin.z;
@@ -342,6 +440,13 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 	const float (*planes)[4] = render_frustum_planes();
 	float maxdist = sqrtf(drawdist) * 1.01f + 64.0f;
 	const uint8_t bit = 1 << view;
+	float an[6][3];
+	for (int i = 0; i < 6; i++) {
+		an[i][0] = fabsf(planes[i][0]);
+		an[i][1] = fabsf(planes[i][1]);
+		an[i][2] = fabsf(planes[i][2]);
+	}
+	const int box = frustum && scene_box33;
 
 	if (!all_views || view == 0) {
 		memset(scene_visible, 0, scene_objects_len);
@@ -370,7 +475,8 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 			if (
 				cam_dot < s->r &&
 				dist_sq < drawdist &&
-				(!frustum || scene_sphere_in_view(planes, origin, s->r * 1.75f))
+				(!frustum || scene_sphere_in_view(planes, origin, s->r * 1.75f)) &&
+				(!box || scene_box_in_view(planes, (const float (*)[3])an, &scene_boxes[i]))
 			) {
 				scene_visible[i] |= bit;
 			}
