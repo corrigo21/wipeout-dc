@@ -47,6 +47,15 @@ __asm__(".section .sub4,\"ax\",@progbits\n\t.globl _render_view_pad\n_render_vie
 // checks it.
 __asm__(".section .sub5,\"ax\",@progbits\n\t.globl _object_proj_pad\n_object_proj_pad:\n\t.skip 3232\n\t.previous");
 
+// Step 34: the first 2048 bytes of the section .sub6 left empty, before
+// ships_draw() (ship.c, CODE_SHIPS), which then takes lines 64 to 106 of the
+// code cache: those of the track (track_face_pad(), render_track_faces() in
+// .sub0), not used while the ships are drawn, and not those of update_header(),
+// render_sphere_frustum(), render_set_model_mat(), render_project_vertices(),
+// object_draw_compact(), object_draw(), xform_all_verts(), ta_send32() (.sub0)
+// or render_tri() (shadows). outils/cache_code.py checks it.
+__asm__(".section .sub6,\"ax\",@progbits\n\t.globl _ship_draw_pad\n_ship_draw_pad:\n\t.skip 2048\n\t.previous");
+
 uint16_t old_buttons = 0, rel_buttons = 0;
 
 extern uint8_t allow_exit;

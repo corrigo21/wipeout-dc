@@ -425,4 +425,9 @@ bool object_final_cull(Object *object);
 // models of the ships
 void object_compact_build(Object *object);
 
+// Step 34: simplified copy of a model (its polygons reduced to target_percent
+// % without the exhaust plume, the nkeep vertices of keep never merged, their new indices go to
+// keep_out), with its compact list; NULL if it cannot be made. See object.c.
+Object *object_lod_build(Object *src, int target_percent, const int16_t *keep, int nkeep, int16_t *keep_out);
+
 #endif

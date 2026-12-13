@@ -19,6 +19,11 @@
 // compact list), on the lines of the code cache of the track and of
 // object_draw_compact(), which do not run at the same time (see platform_dc.c)
 #define CODE_PROJ __attribute__((section(".sub5")))
+// Step 34: ships_draw() (its loop calls render_sphere_frustum() and
+// object_draw() for each ship) on lines 64 to 106 of the code cache, those of
+// the track, which does not run at the same time (see platform_dc.c); in .text
+// it took the lines of update_header() ... render_project_vertices_code()
+#define CODE_SHIPS __attribute__((section(".sub6")))
 
 typedef enum {
 	RENDER_BLEND_NORMAL,

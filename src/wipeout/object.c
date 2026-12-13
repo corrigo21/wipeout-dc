@@ -1627,6 +1627,184 @@ void object_compact_build(Object *object) {
 #endif
 }
 
+// Step 34: a simplified copy of a model, for the distant ships (split screen).
+// The polygons are reduced to target_percent % of their number by
+// lod_simplify() (lod_simplify.h: edges collapsed, one vertex moving onto
+// another, so each corner keeps its texture coordinates and its color). The
+// vertices listed in keep (the tips of the exhaust plume, which move) are never
+// merged; their index in the copy goes to keep_out (-1 if no polygon uses them
+// any more). The engine polygons (PRM_SHIP_ENGINE: the exhaust plume) are not
+// counted and are kept whole as far as possible. A quad that keeps 3 corners becomes a triangle. Used vertices
+// only, in the order of their first use.
+#include "lod_simplify.h"
+
+static void lod_tri_from_quad(Prm out, Prm in, const int k[3], const int16_t c[3]) {
+	switch (in.primitive->type) {
+	case PRM_TYPE_F4:
+		out.f3->type = PRM_TYPE_F3;
+		out.f3->flag = in.f4->flag;
+		out.f3->pad1 = 0;
+		out.f3->color = in.f4->color;
+		break;
+	case PRM_TYPE_FT4: {
+		const uint8_t uv[4][2] = {{in.ft4->u0, in.ft4->v0}, {in.ft4->u1, in.ft4->v1}, {in.ft4->u2, in.ft4->v2}, {in.ft4->u3, in.ft4->v3}};
+		out.ft3->type = PRM_TYPE_FT3;
+		out.ft3->flag = in.ft4->flag;
+		out.ft3->texture = in.ft4->texture;
+		out.ft3->cba = in.ft4->cba;
+		out.ft3->tsb = in.ft4->tsb;
+		out.ft3->u0 = uv[k[0]][0]; out.ft3->v0 = uv[k[0]][1];
+		out.ft3->u1 = uv[k[1]][0]; out.ft3->v1 = uv[k[1]][1];
+		out.ft3->u2 = uv[k[2]][0]; out.ft3->v2 = uv[k[2]][1];
+		out.ft3->pad1 = 0;
+		out.ft3->color = in.ft4->color;
+		for (int j = 0; j < 3; j++) {
+			out.ft3->u[j] = in.ft4->u[k[j]];
+			out.ft3->v[j] = in.ft4->v[k[j]];
+		}
+		break;
+	}
+	case PRM_TYPE_G4:
+		out.g3->type = PRM_TYPE_G3;
+		out.g3->flag = in.g4->flag;
+		out.g3->pad1 = 0;
+		for (int j = 0; j < 3; j++) {
+			out.g3->color[j] = in.g4->color[k[j]];
+		}
+		break;
+	default: { // PRM_TYPE_GT4
+		const uint8_t uv[4][2] = {{in.gt4->u0, in.gt4->v0}, {in.gt4->u1, in.gt4->v1}, {in.gt4->u2, in.gt4->v2}, {in.gt4->u3, in.gt4->v3}};
+		out.gt3->type = PRM_TYPE_GT3;
+		out.gt3->flag = in.gt4->flag;
+		out.gt3->texture = in.gt4->texture;
+		out.gt3->cba = in.gt4->cba;
+		out.gt3->tsb = in.gt4->tsb;
+		out.gt3->u0 = uv[k[0]][0]; out.gt3->v0 = uv[k[0]][1];
+		out.gt3->u1 = uv[k[1]][0]; out.gt3->v1 = uv[k[1]][1];
+		out.gt3->u2 = uv[k[2]][0]; out.gt3->v2 = uv[k[2]][1];
+		out.gt3->pad1 = 0;
+		for (int j = 0; j < 3; j++) {
+			out.gt3->color[j] = in.gt4->color[k[j]];
+			out.gt3->u[j] = in.gt4->u[k[j]];
+			out.gt3->v[j] = in.gt4->v[k[j]];
+		}
+		break;
+	}
+	}
+	for (int j = 0; j < 3; j++) {
+		out.sptr[2 + j] = c[j];
+	}
+}
+
+Object *object_lod_build(Object *src, int target_percent, const int16_t *keep, int nkeep, int16_t *keep_out) {
+	const int nv = src->vertices_len;
+	const int np = src->primitives_len;
+	if (nv <= 0 || nv > LOD_MAX_V || np <= 0 || np > LOD_MAX_P) {
+		return NULL;
+	}
+	static float pos[LOD_MAX_V][3];
+	static uint8_t locked[LOD_MAX_V];
+	static lod_poly_t poly[LOD_MAX_P];
+	static int16_t index_of[LOD_MAX_V];
+	for (int i = 0; i < nv; i++) {
+		pos[i][0] = src->vertices[i].x;
+		pos[i][1] = src->vertices[i].y;
+		pos[i][2] = src->vertices[i].z;
+		locked[i] = 0;
+		index_of[i] = -1;
+	}
+	for (int j = 0; j < nkeep; j++) {
+		if (keep[j] >= 0 && keep[j] < nv) {
+			locked[keep[j]] = 1;
+		}
+	}
+	int src_bytes = 0;
+	Prm poly_in = {.primitive = src->primitives};
+	for (int i = 0; i < np; i++) {
+		const int16_t type = poly_in.primitive->type;
+		if (type < PRM_TYPE_F3 || type > PRM_TYPE_GT4) {
+			return NULL; // (no sprite in the models of the ships)
+		}
+		const int quad = (type == PRM_TYPE_F4 || type == PRM_TYPE_FT4 || type == PRM_TYPE_G4 || type == PRM_TYPE_GT4);
+		poly[i].n = quad ? 4 : 3;
+		for (int k = 0; k < poly[i].n; k++) {
+			poly[i].v[k] = poly_in.sptr[2 + k];
+			if (poly[i].v[k] < 0 || poly[i].v[k] >= nv) {
+				return NULL;
+			}
+		}
+		// the exhaust plume follows the collapses of the rest, kept whole
+		// as far as possible (see lod_simplify.h)
+		poly[i].passive = flags_is(poly_in.primitive->flag, PRM_SHIP_ENGINE);
+		src_bytes += prm_size[type];
+		poly_in.ptr += prm_size[type];
+	}
+
+	const int left = lod_simplify(nv, (const float (*)[3])pos, np, poly, locked, (np * target_percent + 50) / 100);
+	if (left <= 0) {
+		return NULL;
+	}
+
+	uint8_t *prims = mem_bump(src_bytes + 32);
+	Prm out = {.ptr = prims};
+	poly_in.primitive = src->primitives;
+	int kept_polys = 0;
+	int nvo = 0;
+	for (int i = 0; i < np; poly_in.ptr += prm_size[poly_in.primitive->type], i++) {
+		const int16_t type = poly_in.primitive->type;
+		int k[4];
+		const int n = lod_poly_corners(&poly[i], k);
+		if (!n) {
+			continue;
+		}
+		int16_t nc[4];
+		for (int j = 0; j < n; j++) {
+			const int v = poly[i].v[k[j]];
+			if (index_of[v] < 0) {
+				index_of[v] = nvo++;
+			}
+			nc[j] = index_of[v];
+		}
+		if (n == 3 && poly[i].n == 4) {
+			lod_tri_from_quad(out, poly_in, k, nc);
+			out.ptr += prm_size[out.primitive->type];
+		}
+		else {
+			memcpy(out.ptr, poly_in.ptr, prm_size[type]);
+			for (int j = 0; j < n; j++) {
+				out.sptr[2 + j] = nc[j];
+			}
+			out.ptr += prm_size[type];
+		}
+		kept_polys++;
+	}
+
+	void *o = mem_bump(sizeof(Object) + 32);
+	Object *lod = (Object *)(((uintptr_t)o + 31) & ~31);
+	*lod = *src;
+	lod->next = NULL;
+	lod->primitives = (Primitive *)prims;
+	lod->primitives_len = kept_polys;
+	lod->vertices_len = nvo;
+	void *ov = mem_bump(nvo * sizeof(vector_t) + 32);
+	lod->vertices = (vector_t *)(((uintptr_t)ov + 31) & ~31);
+	void *ox = mem_bump(nvo * sizeof(vector_t) + 32);
+	lod->xform = (vector_t *)(((uintptr_t)ox + 31) & ~31);
+	for (int i = 0; i < nv; i++) {
+		const int16_t ni = index_of[i];
+		if (ni >= 0) {
+			lod->vertices[ni] = src->vertices[i];
+		}
+	}
+	for (int j = 0; j < nkeep; j++) {
+		keep_out[j] = (keep[j] >= 0 && keep[j] < nv) ? index_of[keep[j]] : -1;
+	}
+	lod->strip_pairs = NULL;
+	object_find_strip_pairs(lod);
+	object_compact_build(lod);
+	return lod;
+}
+
 // The vertices of the triangle drawn alone when only one of the two triangles
 // of a pair is in the view, in the order of its own corners (v0..v3 of the
 // strip): the first triangle, for its corner a that is v0; the second one, for

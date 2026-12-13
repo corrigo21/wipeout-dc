@@ -2,6 +2,7 @@
 #include "../utils.h"
 #include "../system.h"
 #include "../input.h"
+#include "../render.h"
 
 #include "object.h"
 #include "scene.h"
@@ -30,7 +31,73 @@
 static float air_time[MAX_HUMAN_PLAYERS];     // time in the air so far
 static float landing_armed[MAX_HUMAN_PLAYERS]; // time left to touch the ground, 0 = not armed
 
+// -----------------------------------------------------------------------------
+// Step 34: simplified models for the distant ships (split screen only). Made
+// once at loading by object_lod_build() (object.c, lod_simplify.h), from
+// each model; a ship shorter than ship_lod_pixels[k] on screen is drawn with
+// the level k + 1. The ship of the player of the view stays complete.
+#define SHIP_LOD_LEVELS 1
+#define SHIP_LOD_LENGTH 850.0f // length of the models of the ships (units)
+static const float ship_lod_pixels[SHIP_LOD_LEVELS] = {32.0f};
+static const uint8_t ship_lod_percent[SHIP_LOD_LEVELS] = {40}; // of the polygons (plume apart)
+static Object *ship_lod[len(g.ships)][SHIP_LOD_LEVELS];
+static int16_t ship_lod_tips[len(g.ships)][SHIP_LOD_LEVELS][3];
+static int16_t ship_tips[len(g.ships)][3];
+static uint8_t ship_tips_len[len(g.ships)];
+static int ship_lod_level = 0; // level for ship_draw() (0 = complete model)
+#if MESURE_AUTO
+int ship_lod34 = 1;       // measurements: 0 = complete models, as at step 33
+int ship_lod_force = -1;  // checks: level for all the ships (own one too)
+unsigned ship_lod_count[4]; // checks: own ship, others by level (0, 1, 2)
+unsigned ship_lod_views;
+uint64_t ship_lod_ns[2];  // checks: time of ships_draw, ship_lod34 = 0 / 1
+unsigned ship_lod_frames[2];
+void ship_lod_stats(int i, int k, int *nv, int *np) {
+	Object *o = k == 0 ? g.ships[i].model : k <= SHIP_LOD_LEVELS ? ship_lod[i][k - 1] : NULL;
+	*nv = o ? o->vertices_len : 0;
+	*np = o ? o->primitives_len : 0;
+}
+#endif
+
+// after ship_init_exhaust_plume() and object_compact_build() (the tips of the
+// plume move: they stay alone in the simplified models, see ship_draw)
+static void ship_lod_build(ship_t *self) {
+	const int i = self - g.ships;
+	int n = 0;
+	for (int j = 0; j < 3; j++) {
+		if (self->exhaust_plume[j].v) {
+			ship_tips[i][n++] = (int16_t)((vector_t *)self->exhaust_plume[j].v - self->model->vertices);
+		}
+	}
+	ship_tips_len[i] = n;
+	for (int k = 0; k < SHIP_LOD_LEVELS; k++) {
+		ship_lod[i][k] = self->model->compact
+			? object_lod_build(self->model, ship_lod_percent[k], ship_tips[i], n, ship_lod_tips[i][k])
+			: NULL;
+		if (ship_lod[i][k] && !ship_lod[i][k]->compact) {
+			ship_lod[i][k] = NULL;
+		}
+	}
+}
+
+// level of detail of a ship for the view of the player of g.render_pilot
+static int ship_lod_choose(ship_t *self, vec3_t cam, float near2[SHIP_LOD_LEVELS]) {
+	vec3_t d = vec3_sub(self->position, cam);
+	float d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+	int level = 0;
+	for (int k = 0; k < SHIP_LOD_LEVELS; k++) {
+		if (d2 > near2[k]) {
+			level = k + 1;
+		}
+	}
+	return level;
+}
+
 void ships_load(void) {
+	// keeps the empty space before ships_draw() in .sub6 (platform_dc.c),
+	// which the link would otherwise remove (unused section)
+	extern char ship_draw_pad[];
+	__asm__ __volatile__("" : : "r"(ship_draw_pad));
 	texture_list_t ship_textures = image_get_compressed_textures("wipeout/common/allsh.cmp");
 	Object *ship_models = objects_load("wipeout/common/allsh.prm", ship_textures);
 
@@ -55,6 +122,7 @@ void ships_load(void) {
 		// colors of the engine polygons once for all; the plume moves vertices
 		// only, which object_draw() transforms each time.
 		object_compact_build(g.ships[ship_index].model);
+		ship_lod_build(&g.ships[ship_index]);
 	}
 
 	error_if(object_index != len(g.ships), "Expected %d ship models, got %d", len(g.ships), object_index);
@@ -212,13 +280,50 @@ void ships_reset_exhaust_plumes(void) {
 	}
 }
 
-void ships_draw(void) {
+#if MESURE_AUTO
+static void CODE_SHIPS ships_draw_(void);
+void CODE_SHIPS ships_draw(void) {
+	extern uint64_t mesure_chrono_maintenant(void);
+	const uint64_t t0 = mesure_chrono_maintenant();
+	ships_draw_();
+	const int m = ship_lod34 ? 1 : 0;
+	ship_lod_ns[m] += mesure_chrono_maintenant() - t0;
+	ship_lod_frames[m]++;
+	ship_lod_views++;
+}
+static void CODE_SHIPS ships_draw_(void) {
+#else
+void CODE_SHIPS ships_draw(void) {
+#endif
 	uint8_t draw_this = 0;
 	int vis_test_dist = (g.num_players > 2) ? SHIP_VISIBLE_SECTIONS_3_4_PLAYERS : SHIP_VISIBLE_SECTIONS;
 
 	// Ship models
 	render_set_depth_write(true);
 	render_set_depth_test(true);
+
+	// step 34: distances beyond which the simplified models are used: the
+	// ship is shorter than ship_lod_pixels[k] on screen (projection of the
+	// split screen, render_set_viewport: 0.9 x half the width of the view)
+	const int lod = g.num_players > 1 && !render_classic_path()
+#if MESURE_AUTO
+		&& ship_lod34
+#endif
+		;
+	vec3_t lod_cam = vec3(0, 0, 0);
+	float lod_near2[SHIP_LOD_LEVELS];
+	if (lod) {
+		for (int p = 0; p < g.num_players; p++) {
+			if (g.human_pilot[p] == g.render_pilot) {
+				lod_cam = camera_of_player(p)->position;
+			}
+		}
+		const float scale = 0.9f * ((g.num_players == 2) ? 320.0f : 160.0f) * SHIP_LOD_LENGTH;
+		for (int k = 0; k < SHIP_LOD_LEVELS; k++) {
+			const float d = scale / ship_lod_pixels[k];
+			lod_near2[k] = d * d;
+		}
+	}
 
 	for (int i = 0; i < len(g.ships); i++) {
 		if (
@@ -260,7 +365,19 @@ void ships_draw(void) {
 			}
 		}
 
+		ship_lod_level = (lod && i != g.render_pilot && (draw_this & (1 << i))) ? ship_lod_choose(&g.ships[i], lod_cam, lod_near2) : 0;
+#if MESURE_AUTO
+		if (lod && ship_lod_force >= 0) {
+			ship_lod_level = ship_lod_force <= SHIP_LOD_LEVELS ? ship_lod_force : SHIP_LOD_LEVELS;
+		}
+#endif
+#if MESURE_AUTO
+		if (draw_this & (1 << i)) {
+			ship_lod_count[i == g.render_pilot ? 0 : 1 + ship_lod_level]++;
+		}
+#endif
 		ship_draw(&g.ships[i], draw_this & (1 << i));
+		ship_lod_level = 0;
 	}
 
 	// Shadows
@@ -527,6 +644,26 @@ int object_compact31 = 1; // measurements: 0 = ships drawn as at step 29
 void ship_draw(ship_t *self, int psec) {
 	if (!psec)
 		return;
+
+	// step 34: simplified model of a distant ship (split screen, see ships_draw)
+	if (ship_lod_level) {
+		const int i = self - g.ships;
+		Object *lod = ship_lod[i][ship_lod_level - 1];
+		if (lod) {
+			const int16_t *tips = ship_lod_tips[i][ship_lod_level - 1];
+			for (int j = 0; j < ship_tips_len[i]; j++) {
+				if (tips[j] < 0) {
+					continue; // (no polygon of the plume left)
+				}
+				const vector_t *v = &self->model->vertices[ship_tips[i][j]];
+				lod->vertices[tips[j]].x = v->x;
+				lod->vertices[tips[j]].y = v->y;
+				lod->vertices[tips[j]].z = v->z;
+			}
+			object_draw(lod, self->mat);
+			return;
+		}
+	}
 
 #if MESURE_AUTO
 	uint32_t *compact = self->model->compact;
