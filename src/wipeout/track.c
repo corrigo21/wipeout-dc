@@ -601,8 +601,16 @@ void track_load_sections(char *file_name) {
 		ts++;
 	}
 
+	// Step 35b: the HIGH scenery distance, made shorter as the sections' are
+	// above: the farthest scenery distance in 3-4 player split screen (see
+	// scene_drawdist)
+	track_scene_high_distsq = DEFAULT_HIGH_DISTSQ;
+	track_scene_high_distsq -= ((platform_screen_size().y == 360) ? 0.15f : 0.07f) * track_scene_high_distsq;
+
 	mem_temp_free(bytes);
 }
+
+float track_scene_high_distsq;
 
 #include <kos.h>
 

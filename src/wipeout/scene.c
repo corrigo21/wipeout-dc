@@ -434,7 +434,19 @@ static inline __attribute__((always_inline)) int scene_sphere_in_view(const floa
 // Step 26, all_views = 1: only sets bit view of scene_visible[] for the
 // objects seen (the bits of the other views are kept, and all are cleared for
 // view 0); scene_pairs_build() then makes the list, once for all the views.
-static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist, int frustum, int view, int all_views) {
+// Step 35b: distance from p to the box b, squared (0 inside it; 0 for a box of
+// sprites, 1e30 wide)
+static inline __attribute__((always_inline)) float scene_box_dist_sq(vec3_t p, const scene_box_t *b) {
+	float dx = fmaxf(fabsf(p.x - b->x) - b->ex, 0.0f);
+	float dy = fmaxf(fabsf(p.y - b->y) - b->ey, 0.0f);
+	float dz = fmaxf(fabsf(p.z - b->z) - b->ez, 0.0f);
+	return dx * dx + dy * dy + dz * dz;
+}
+
+// drawdist: scenery distance, squared. near_sq (step 35b): an object farther
+// than it (its origin) is drawn only if its box comes nearer than it; >=
+// drawdist: no such test
+static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist, float near_sq, int frustum, int view, int all_views) {
 	vec3_t cam_pos = camera->position;
 	vec3_t cam_dir = camera_forward(camera);
 	const float (*planes)[4] = render_frustum_planes();
@@ -475,6 +487,7 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 			if (
 				cam_dot < s->r &&
 				dist_sq < drawdist &&
+				(dist_sq < near_sq || scene_box_dist_sq(cam_pos, &scene_boxes[i]) < near_sq) &&
 				(!frustum || scene_sphere_in_view(planes, origin, s->r * 1.75f)) &&
 				(!box || scene_box_in_view(planes, (const float (*)[3])an, &scene_boxes[i]))
 			) {
@@ -496,9 +509,93 @@ static int __attribute__((noinline)) scene_cull(camera_t *camera, float drawdist
 	return seen;
 }
 
-// scenery/object draw distance for the ship of the current viewport
-static inline float scene_drawdist(void) {
-	return g.track.sections[g.ships[g.render_pilot].section_num].scenedist * draw_dist_factor_sq();
+// -----------------------------------------------------------------------------
+// Step 35b: 3-4 player split screen. The image rate drops at the same places of
+// each circuit (console measurements 24 and 25): there, the views hold 1.5 to
+// 2.2 times more scenery than elsewhere. At these places, the scenery distance
+// is SPLIT_HOT_DIST times the usual one. It changes over SPLIT_HOT_RAMP
+// sections before and after a place: with the HIGH distance, it shrinks by
+// about 1150 units a section, less than the length of a section (1500 to 1900
+// units), so the objects ahead come nearer faster and do not disappear.
+// A place is a range of positions along the lap of the ship of the view
+// (0 = the section just after the start line, as in the measurements), for
+// the Venom class (the Rapier class has other tracks).
+// Everywhere, the reduced distance is at most the HIGH one: near its start
+// line, TERRAMAX keeps a distance 2.7 times longer (256000, for 1 player).
+// The reduced distance does not cut a big object near the camera: an object
+// is left out only if its whole box is farther than it (scene_cull).
+#define SPLIT_HOT_DIST 0.7f
+#define SPLIT_HOT_RAMP 16
+#define SPLIT_HOT_PLACES 3
+
+#if MESURE_AUTO
+int scene_hot35 = 1; // measurements: 0 = scenery distance as at step 35
+float scene_hot35_dist = SPLIT_HOT_DIST; // verification: other factors
+#define HOT35 scene_hot35
+#define HOT35_DIST scene_hot35_dist
+#else
+#define HOT35 1
+#define HOT35_DIST SPLIT_HOT_DIST
+#endif
+
+static const int16_t scene_hot_places[NUM_CIRCUTS][SPLIT_HOT_PLACES][2] = {
+	[CIRCUT_ALTIMA_VII]   = {{180, 270}},
+	[CIRCUT_KARBONIS_V]   = {{190, 210}},
+	[CIRCUT_KORODERA]     = {{80, 110}, {400, 410}, {500, 530}},
+	[CIRCUT_ARRIDOS_IV]   = {{290, 320}},
+	[CIRCUT_SILVERSTREAM] = {{340, 363}},
+	[CIRCUT_FIRESTAR]     = {{50, 70}, {230, 260}, {340, 370}},
+};
+
+// Factor of the squared scenery distance for a ship at section s
+static float scene_hot_factor_sq(const section_t *s) {
+	const int total = g.track.total_section_nums;
+	if (g.race_class != RACE_CLASS_VENOM || g.circut < 0 || g.circut >= NUM_CIRCUTS || total <= 0) {
+		return 1.0f;
+	}
+	const int line = def.circuts[g.circut].settings[g.race_class].start_line_pos;
+	const int pos = ((s->num - line - 1) % total + total) % total;
+	float f = 1.0f;
+	for (int k = 0; k < SPLIT_HOT_PLACES; k++) {
+		const int a = scene_hot_places[g.circut][k][0];
+		const int b = scene_hot_places[g.circut][k][1];
+		if (a == 0 && b == 0) {
+			break;
+		}
+		const int into = ((pos - a) % total + total) % total;
+		if (into <= b - a) {
+			f = HOT35_DIST;
+			break;
+		}
+		const int before = ((a - pos) % total + total) % total; // sections before the place
+		const int after = into - (b - a);                       // sections after it
+		const int d = before < after ? before : after;
+		if (d <= SPLIT_HOT_RAMP) {
+			float k_d = HOT35_DIST + (1.0f - HOT35_DIST) * (float)d / (float)(SPLIT_HOT_RAMP + 1);
+			if (k_d < f) {
+				f = k_d;
+			}
+		}
+	}
+	return f * f;
+}
+
+// scenery/object draw distance for the ship of the current viewport, squared;
+// *near_sq: the reduced one of step 35b (scene_cull), drawdist if none. Not
+// inlined: scene_draw_objects_split keeps its size in the code cache (CODE_DRAW)
+static float __attribute__((noinline)) scene_drawdist(float *near_sq) {
+	const section_t *s = &g.track.sections[g.ships[g.render_pilot].section_num];
+	const float d = s->scenedist * draw_dist_factor_sq();
+	float n = d;
+	if (HOT35 && g.num_players >= 3 && !g.is_attract_mode) {
+		n = s->scenedist;
+		if (n > track_scene_high_distsq) {
+			n = track_scene_high_distsq;
+		}
+		n *= scene_hot_factor_sq(s) * draw_dist_factor_sq();
+	}
+	*near_sq = n;
+	return d;
 }
 
 // -----------------------------------------------------------------------------
@@ -516,7 +613,9 @@ static inline float scene_drawdist(void) {
 
 // Objects seen from camera in view (bit view of scene_visible[])
 void scene_cull_view(camera_t *camera, int view) {
-	scene_cull(camera, scene_drawdist(), 1, view, 1);
+	float near_sq;
+	float drawdist = scene_drawdist(&near_sq);
+	scene_cull(camera, drawdist, near_sq, 1, view, 1);
 }
 
 // The list of the pass 3: (object, view) of every opaque object seen. In each
@@ -629,7 +728,8 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	}
 
 	// scenery/object draw distance for the ship of the current viewport
-	float drawdist = scene_drawdist();
+	float near_sq;
+	float drawdist = scene_drawdist(&near_sq);
 
 	// In split screen, the objects outside the viewport are culled too.
 	int frustum = pass || !(g.num_players < 2 || render_classic_path());
@@ -665,7 +765,7 @@ void CODE_DRAW scene_draw_objects_split(camera_t *camera, int view, int pass) {
 	}
 #endif
 
-	int seen = (pass == 3) ? scene_pairs_len : scene_cull(camera, drawdist, frustum, view, 0);
+	int seen = (pass == 3) ? scene_pairs_len : scene_cull(camera, drawdist, near_sq, frustum, view, 0);
 	int cur = view;
 	for (int i = 0; i < seen; i++) {
 		// one loop for the passes: without this, the compiler would make a

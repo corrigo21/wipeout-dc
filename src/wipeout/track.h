@@ -94,6 +94,7 @@ vec3_t *track_load_vertices(char *file);
 void track_load_faces(char *file, vec3_t *vertices);
 void track_draw_section_shared(section_t *section);
 void track_load_sections(char *file);
+extern float track_scene_high_distsq; // step 35b, see track_load_sections
 bool track_collect_pickups(track_face_t *face);
 void track_face_set_color(track_face_t *face, uint8_t r, uint8_t g, uint8_t b);
 track_face_t *track_section_get_base_face(section_t *section);
