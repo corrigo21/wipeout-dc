@@ -28,6 +28,7 @@ typedef struct droid_t {
 } droid_t;
 
 void droid_draw(droid_t *droid);
+void droid_draw_split(int players);
 
 void droid_load(void);
 void droid_init(droid_t *droid, ship_t *ship);

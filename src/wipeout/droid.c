@@ -1,3 +1,4 @@
+#include <string.h>
 #include "../types.h"
 #include "../mem.h"
 #include "../system.h"
@@ -56,9 +57,9 @@ void droid_init(droid_t *droid, ship_t *ship) {
 	flags_rm(droid->sfx_tractor->flags, SFX_PLAY);
 }
 
-void droid_draw(droid_t *droid) {
+// Draws the droid; its color timer has already been advanced.
+static void droid_draw_body(droid_t *droid) {
 	uint32_t color;
-	droid->cycle_timer += system_tick() * twopi_i754;
 
 	// Split screen: every view draws the droids of all players. When a droid
 	// is completely outside of this view (beyond one of its sides, behind the
@@ -114,6 +115,52 @@ void droid_draw(droid_t *droid) {
 	mat4_set_translation(droid->mat, droid->position);
 	mat4_set_yaw_pitch_roll(droid->mat, droid->angle);
 	object_draw(droid_model, droid->mat);
+}
+
+void droid_draw(droid_t *droid) {
+	droid->cycle_timer += system_tick() * twopi_i754;
+	droid_draw_body(droid);
+}
+
+#if MESURE_AUTO
+int droid_once35 = 1; // measurements: 0 = every droid drawn, as at step 34
+#define ONCE35 droid_once35
+#else
+#define ONCE35 1
+#endif
+
+// Same position, angle and color timer, bit for bit
+static inline bool droid_same(const droid_t *a, const droid_t *b) {
+	return memcmp(&a->position, &b->position, sizeof(vec3_t)) == 0
+		&& memcmp(&a->angle, &b->angle, sizeof(vec3_t)) == 0
+		&& memcmp(&a->cycle_timer, &b->cycle_timer, sizeof(float)) == 0;
+}
+
+// Step 35: split screen, every view draws the droids of all the players.
+// Until one of them goes to rescue a ship, they all hover at the same place:
+// droid_init() and droid_update_intro() move them the same way, and at the end
+// of the intro they all jump to the same point, with the same speed. A droid
+// whose position, angle and color timer are those of a droid already drawn in
+// this view would send the same polygons to the same place: it is not drawn
+// again. Its color timer still advances, and the backface culling state is
+// left as drawing it would leave it (object_draw() leaves the same state each
+// time it draws the same object).
+void droid_draw_split(int players) {
+	for (int d = 0; d < players; d++) {
+		droid_t *droid = droid_of_player(d);
+		droid->cycle_timer += system_tick() * twopi_i754;
+		bool same = false;
+		if (ONCE35 && !render_classic_path()) {
+			for (int e = 0; e < d && !same; e++) {
+				same = droid_same(droid_of_player(e), droid);
+			}
+		}
+		if (same) {
+			render_set_cull_backface(droid_final_cull);
+			continue;
+		}
+		droid_draw_body(droid);
+	}
 }
 
 void droid_update(droid_t *droid, ship_t *ship) {

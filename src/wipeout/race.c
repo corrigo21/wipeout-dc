@@ -276,9 +276,7 @@ static void race_draw_split(void) {
 		render_set_cull_backface(true);
 
 		ships_draw();
-		for (int d = 0; d < g.num_players; d++) {
-			droid_draw(droid_of_player(d));
-		}
+		droid_draw_split(g.num_players); // step 35: droids at the same place drawn once
 
 		weapons_draw();
 		particles_draw();
